@@ -1,0 +1,72 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --target-size: 24px;
+    color-scheme: dark;
+  }
+
+  @media (pointer: coarse) {
+    :root {
+      --target-size: 44px;
+    }
+  }
+
+  html {
+    scroll-padding-bottom: calc(3.5rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  body {
+    margin: 0;
+    min-block-size: 100dvh;
+    overflow-wrap: break-word;
+    overscroll-behavior-y: contain;
+    background-color: #020617;
+    color: #f1f5f9;
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  p,
+  li {
+    text-wrap: pretty;
+  }
+
+  :where(a, code) {
+    overflow-wrap: anywhere;
+  }
+
+  /* Native modal scroll containment per Modern Web Guidance */
+  dialog:modal {
+    overscroll-behavior: contain;
+    max-block-size: calc(100dvh - 2rem);
+    max-inline-size: calc(100dvw - 2rem);
+  }
+
+  dialog::backdrop {
+    background-color: rgba(2, 6, 23, 0.72);
+    backdrop-filter: blur(4px);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+}
+
+.touch-target {
+  min-block-size: var(--target-size);
+  min-inline-size: var(--target-size);
+}
+
+.whiteboard-grid {
+  background-color: #ffffff;
+  background-image: radial-gradient(#cbd5e1 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.controller-grid {
+  background-image: radial-gradient(rgba(148, 163, 184, 0.28) 1px, transparent 1px);
+  background-size: 16px 16px;
+}

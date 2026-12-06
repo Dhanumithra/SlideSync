@@ -1,0 +1,55 @@
+{
+  "rules": {
+    "rooms": {
+      "$roomId": {
+        ".read": true,
+        ".write": true,
+        "createdAt": {
+          ".validate": "newData.isNumber() && newData.val() > 0"
+        },
+        "lastActiveAt": {
+          ".validate": "newData.isNumber() && newData.val() > 0"
+        },
+        "currentSlide": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 200"
+        },
+        "viewMode": {
+          ".validate": "newData.isString() && (newData.val() === 'slide' || newData.val() === 'whiteboard')"
+        },
+        "controllerMode": {
+          ".validate": "newData.isString() && (newData.val() === 'laser' || newData.val() === 'draw' || newData.val() === 'eraser')"
+        },
+        "laser": {
+          "x": {
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1"
+          },
+          "y": {
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1"
+          },
+          "active": {
+            ".validate": "newData.isBoolean()"
+          },
+          "updatedAt": {
+            ".validate": "newData.isNumber()"
+          }
+        },
+        "strokes": {
+          "$strokeId": {
+            "color": {
+              ".validate": "newData.isString() && newData.val().length <= 20"
+            },
+            "width": {
+              ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 40"
+            },
+            "tool": {
+              ".validate": "newData.isString() && (newData.val() === 'pen' || newData.val() === 'eraser')"
+            },
+            "points": {
+              ".validate": "newData.hasChildren()"
+            }
+          }
+        }
+      }
+    }
+  }
+}
