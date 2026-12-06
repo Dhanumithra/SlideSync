@@ -55,10 +55,12 @@ function createMockBrowserEnv() {
     },
     setInterval: globalThis.setInterval.bind(globalThis),
     clearInterval: globalThis.clearInterval.bind(globalThis),
+    setTimeout: globalThis.setTimeout.bind(globalThis),
+    clearTimeout: globalThis.clearTimeout.bind(globalThis),
   };
 }
 
-describe("Local BroadcastChannel room synchronization", () => {
+describe("Room synchronization & isolated laser updates", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     createMockBrowserEnv();
@@ -70,15 +72,21 @@ describe("Local BroadcastChannel room synchronization", () => {
     delete globalThis.window;
   });
 
-  it("synchronizes slides, viewMode, laser, strokes, undo, and clear between Laptop and Controller", async () => {
+  it("synchronizes state and isolates laser telemetry from full state updates", async () => {
     let laptopState = null;
     let phoneState = null;
+    let laptopLaser = { x: 0, y: 0, active: false };
+    let laptopStateUpdates = 0;
 
     const laptop = createRoomSync({
       roomId: "k9m4x",
       role: "laptop",
       onStateChange: (s) => {
         laptopState = s;
+        laptopStateUpdates += 1;
+      },
+      onLaserChange: (l) => {
+        laptopLaser = l;
       },
     });
 
@@ -93,18 +101,20 @@ describe("Local BroadcastChannel room synchronization", () => {
     expect(laptopState.controllerCount).toBe(1);
     expect(phoneState.roomExists).toBe(true);
 
-    // Slide & ViewMode sync
     await phone.setSlide(2);
     expect(laptopState.currentSlide).toBe(2);
 
     await phone.setViewMode("whiteboard");
     expect(laptopState.viewMode).toBe("whiteboard");
 
-    // Laser telemetry & deactivation
+    // Laser updates fire onLaserChange WITHOUT causing full onStateChange re-renders
+    const updatesBeforeLaser = laptopStateUpdates;
     await phone.setLaser({ x: 0.42, y: 0.68, active: true });
-    expect(laptopState.laser).toEqual({ x: 0.42, y: 0.68, active: true });
+    expect(laptopLaser).toEqual({ x: 0.42, y: 0.68, active: true });
+    expect(laptopStateUpdates).toBe(updatesBeforeLaser);
+
     await phone.setLaser({ x: 0, y: 0, active: false });
-    expect(laptopState.laser.active).toBe(false);
+    expect(laptopLaser.active).toBe(false);
 
     // Single-tap 1-point stroke rejection (TC-05)
     await phone.pushStroke({ color: "#ef4444", width: 4, tool: "pen", points: [{ x: 0.2, y: 0.2 }] });
@@ -126,7 +136,6 @@ describe("Local BroadcastChannel room synchronization", () => {
     expect(laptopState.strokeKeys).toHaveLength(0);
     expect(phoneState.strokeKeys).toHaveLength(0);
 
-    // Clear & controller disconnect cleanup
     await phone.pushStroke({
       color: "#3b82f6",
       width: 3,

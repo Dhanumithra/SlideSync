@@ -1,5 +1,5 @@
 /**
- * Zero-dependency Vite dev middleware providing cross-device SSE + POST
+ * Zero-dependency Vite dev middleware providing granular SSE + POST
  * room synchronization so physical phones can pair with the laptop over
  * Wi-Fi or HTTPS tunnels before Firebase credentials are configured.
  * Active only during `vite dev` (never bundled into `dist/`).
@@ -35,7 +35,7 @@ export function deckSyncDevRelayPlugin() {
     return room;
   }
 
-  function snapshot(room) {
+  function fullSnapshot(room) {
     return {
       roomExists: true,
       currentSlide: room.currentSlide,
@@ -48,8 +48,8 @@ export function deckSyncDevRelayPlugin() {
     };
   }
 
-  function broadcastRoom(room) {
-    const payload = `event: state\ndata: ${JSON.stringify(snapshot(room))}\n\n`;
+  function emitEvent(room, eventName, data) {
+    const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
     for (const res of room.clients) {
       try {
         res.write(payload);
@@ -90,7 +90,13 @@ export function deckSyncDevRelayPlugin() {
             room.controllers.add(clientId);
           }
 
-          broadcastRoom(room);
+          // Send full snapshot to the newly connected client and notify peers of controller count
+          try {
+            res.write(`event: state\ndata: ${JSON.stringify(fullSnapshot(room))}\n\n`);
+          } catch {
+            room.clients.delete(res);
+          }
+          emitEvent(room, "presence", { controllerCount: room.controllers.size });
 
           const keepAlive = setInterval(() => {
             try {
@@ -107,7 +113,9 @@ export function deckSyncDevRelayPlugin() {
               room.controllers.delete(clientId);
               delete room.liveStrokes[clientId];
               room.laser = { x: 0, y: 0, active: false };
-              broadcastRoom(room);
+              emitEvent(room, "presence", { controllerCount: room.controllers.size });
+              emitEvent(room, "liveStrokes", { liveStrokes: room.liveStrokes });
+              emitEvent(room, "laser", room.laser);
             }
           });
           return;
@@ -143,10 +151,12 @@ export function deckSyncDevRelayPlugin() {
                 case "SET_SLIDE":
                   if (Number.isFinite(msg.index)) {
                     room.currentSlide = Math.max(0, Math.trunc(msg.index));
+                    emitEvent(room, "slide", { currentSlide: room.currentSlide });
                   }
                   break;
                 case "SET_VIEW_MODE":
                   room.viewMode = msg.viewMode === "whiteboard" ? "whiteboard" : "slide";
+                  emitEvent(room, "viewMode", { viewMode: room.viewMode });
                   break;
                 case "SET_LASER":
                   if (msg.laser && typeof msg.laser === "object") {
@@ -155,6 +165,7 @@ export function deckSyncDevRelayPlugin() {
                       y: Number.isFinite(msg.laser.y) ? Math.min(1, Math.max(0, msg.laser.y)) : 0,
                       active: Boolean(msg.laser.active),
                     };
+                    emitEvent(room, "laser", room.laser);
                   }
                   break;
                 case "SET_LIVE_STROKE":
@@ -164,6 +175,7 @@ export function deckSyncDevRelayPlugin() {
                     } else {
                       delete room.liveStrokes[msg.clientId];
                     }
+                    emitEvent(room, "liveStrokes", { liveStrokes: room.liveStrokes });
                   }
                   break;
                 case "PUSH_STROKE":
@@ -171,25 +183,29 @@ export function deckSyncDevRelayPlugin() {
                     strokeSeq = (strokeSeq + 1) % 10000;
                     const key = `-${Date.now().toString().padStart(13, "0")}-${String(strokeSeq).padStart(4, "0")}`;
                     room.strokes[key] = msg.stroke;
+                    emitEvent(room, "strokes", { strokes: room.strokes });
                   }
                   break;
                 case "UNDO_STROKE":
                   if (typeof msg.key === "string" && msg.key in room.strokes) {
                     delete room.strokes[msg.key];
+                    emitEvent(room, "strokes", { strokes: room.strokes });
                   }
                   break;
                 case "CLEAR_STROKES":
                   room.strokes = {};
                   room.liveStrokes = {};
+                  emitEvent(room, "strokes", { strokes: room.strokes });
+                  emitEvent(room, "liveStrokes", { liveStrokes: room.liveStrokes });
                   break;
                 case "SET_DECK":
                   room.deck = Array.isArray(msg.deck) && msg.deck.length > 0 ? msg.deck : null;
+                  emitEvent(room, "deck", { deck: room.deck });
                   break;
                 default:
                   break;
               }
 
-              broadcastRoom(room);
               res.statusCode = 200;
               res.setHeader("Content-Type", "application/json");
               res.end('{"ok":true}');

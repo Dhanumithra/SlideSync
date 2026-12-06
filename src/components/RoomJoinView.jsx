@@ -2,10 +2,6 @@ import { useId, useState } from "react";
 import { ArrowRight, Monitor, Smartphone } from "lucide-react";
 import { isValidRoomId, sanitizeRoomId } from "../utils/coordinates";
 
-/**
- * Fallback manual room join view (FR-01) when a user opens ?role=controller
- * without a room ID, or chooses to connect a phone without scanning QR.
- */
 export default function RoomJoinView({ initialRoom = "", onJoinRoom, onHostLaptop }) {
   const [rawCode, setRawCode] = useState(initialRoom);
   const [error, setError] = useState("");
@@ -16,7 +12,7 @@ export default function RoomJoinView({ initialRoom = "", onJoinRoom, onHostLapto
     e.preventDefault();
     const clean = sanitizeRoomId(rawCode);
     if (!isValidRoomId(clean)) {
-      setError("Enter the 5-character alphanumeric room code displayed on the laptop screen.");
+      setError("Enter a valid 5-character room code.");
       return;
     }
     setError("");
@@ -31,17 +27,15 @@ export default function RoomJoinView({ initialRoom = "", onJoinRoom, onHostLapto
             <Smartphone className="h-5 w-5" aria-hidden="true" />
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-white">Join DeckSync Room</h1>
-            <p className="text-xs text-slate-400">
-              Pair this phone as a wireless clicker, laser &amp; whiteboard pad.
-            </p>
+            <h1 className="text-lg font-semibold text-white">SlideSync Controller</h1>
+            <p className="text-xs text-slate-400">Enter the room code shown on the stage.</p>
           </div>
         </div>
 
         <form onSubmit={handleSubmit} noValidate className="space-y-4">
           <div>
             <label htmlFor={inputId} className="mb-1.5 block text-xs font-medium text-slate-300">
-              Room Code (from Laptop Stage)
+              Room Code
             </label>
             <input
               id={inputId}
@@ -59,7 +53,7 @@ export default function RoomJoinView({ initialRoom = "", onJoinRoom, onHostLapto
               }}
               aria-invalid={error ? "true" : undefined}
               aria-describedby={error ? errorId : undefined}
-              placeholder="e.g. k9m4x"
+              placeholder="k9m4x"
               className="w-full rounded-xl border border-slate-700 bg-slate-950 px-4 py-3 font-mono text-lg tracking-widest text-white placeholder:text-slate-600 focus:border-emerald-400 focus:outline-none"
             />
             {error && (
@@ -73,7 +67,7 @@ export default function RoomJoinView({ initialRoom = "", onJoinRoom, onHostLapto
             type="submit"
             className="touch-target flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400"
           >
-            <span>Connect Controller</span>
+            <span>Connect</span>
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </button>
         </form>
@@ -85,7 +79,7 @@ export default function RoomJoinView({ initialRoom = "", onJoinRoom, onHostLapto
             className="touch-target flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800/80 px-4 py-2.5 text-xs font-medium text-slate-300 transition hover:bg-slate-800 hover:text-white"
           >
             <Monitor className="h-4 w-4" aria-hidden="true" />
-            <span>Start a New Laptop Presenter Stage Instead</span>
+            <span>Open Presenter Stage</span>
           </button>
         </div>
       </div>

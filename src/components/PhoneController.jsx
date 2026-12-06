@@ -28,12 +28,12 @@ import LaserOverlay from "./LaserOverlay";
 import WhiteboardCanvas from "./WhiteboardCanvas";
 
 const PEN_COLORS = [
-  { label: "Coral Red", hex: "#ef4444" },
-  { label: "Electric Blue", hex: "#3b82f6" },
+  { label: "Red", hex: "#ef4444" },
+  { label: "Blue", hex: "#3b82f6" },
   { label: "Emerald", hex: "#10b981" },
   { label: "Amber", hex: "#f59e0b" },
-  { label: "Chalk White", hex: "#f8fafc" },
-  { label: "Ink Slate", hex: "#1e293b" },
+  { label: "White", hex: "#f8fafc" },
+  { label: "Slate", hex: "#1e293b" },
 ];
 
 const STROKE_WIDTHS = [
@@ -56,14 +56,14 @@ export default function PhoneController({ roomId, onSwitchRole }) {
     roomExists: false,
     currentSlide: 0,
     viewMode: "slide",
-    laser: { x: 0, y: 0, active: false },
     strokes: {},
     strokeKeys: [],
     liveStrokes: {},
     deck: null,
+    clientId: null,
   });
 
-  const [toolMode, setToolMode] = useState("laser"); // "laser" | "draw" | "eraser"
+  const [toolMode, setToolMode] = useState("laser");
   const [penColor, setPenColor] = useState("#ef4444");
   const [penWidth, setPenWidth] = useState(4);
   const [autoShape, setAutoShape] = useState(false);
@@ -72,7 +72,6 @@ export default function PhoneController({ roomId, onSwitchRole }) {
   const [localActiveStroke, setLocalActiveStroke] = useState(null);
   const [localLaser, setLocalLaser] = useState({ x: 0, y: 0, active: false });
 
-  // Drift-free presentation timer
   const [timerRunning, setTimerRunning] = useState(true);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const accumulatedMsRef = useRef(0);
@@ -93,9 +92,7 @@ export default function PhoneController({ roomId, onSwitchRole }) {
 
   const clampedSlide = clampSlideIndex(syncState.currentSlide, activeDeck.length);
   const currentSlideObj = activeDeck[clampedSlide] || activeDeck[0];
-  const nextSlideObj = clampedSlide < activeDeck.length - 1 ? activeDeck[clampedSlide + 1] : null;
 
-  // Initialize room sync client
   useEffect(() => {
     const client = createRoomSync({
       roomId,
@@ -120,7 +117,6 @@ export default function PhoneController({ roomId, onSwitchRole }) {
     };
   }, [roomId]);
 
-  // Prevent native touchmove scrolling / pull-to-refresh on the touchpad (TC-01)
   useEffect(() => {
     const pad = padRef.current;
     if (!pad) return;
@@ -131,7 +127,6 @@ export default function PhoneController({ roomId, onSwitchRole }) {
     return () => pad.removeEventListener("touchmove", preventScroll);
   }, []);
 
-  // Drift-free presentation timer loop
   useEffect(() => {
     if (!timerRunning) return;
     startedAtRef.current = Date.now();
@@ -147,7 +142,6 @@ export default function PhoneController({ roomId, onSwitchRole }) {
     };
   }, [timerRunning]);
 
-  // Auto-reset 2-tap clear confirmation
   useEffect(() => {
     if (!clearConfirm) return;
     const id = window.setTimeout(() => setClearConfirm(false), 3000);
@@ -161,34 +155,32 @@ export default function PhoneController({ roomId, onSwitchRole }) {
   }, []);
 
   const finalizeStroke = useCallback(
-    (pointerTool, color, width) => {
+    async (pointerTool, color, width) => {
       throttledLiveStrokeRef.current?.cancel();
-      syncRef.current?.setLiveStroke(null);
 
       const pts = activePointsRef.current;
       activePointsRef.current = [];
       setLocalActiveStroke(null);
 
-      // TC-05: reject single-tap / 1-point strokes cleanly
-      if (pts.length < 2) return;
-
-      let finalPoints = pts;
-      if (autoShape && pointerTool === "pen") {
-        const snapped = trySnapShape(pts);
-        finalPoints = snapped.points;
+      if (pts.length >= 2) {
+        let finalPoints = pts;
+        if (autoShape && pointerTool === "pen") {
+          const snapped = trySnapShape(pts);
+          finalPoints = snapped.points;
+        }
+        await syncRef.current?.pushStroke({
+          color,
+          width,
+          tool: pointerTool,
+          points: finalPoints,
+        });
       }
 
-      syncRef.current?.pushStroke({
-        color,
-        width,
-        tool: pointerTool,
-        points: finalPoints,
-      });
+      syncRef.current?.setLiveStroke(null);
     },
     [autoShape]
   );
 
-  // Stuck laser & mid-stroke recovery if phone locks, blurs, or switches app (TC-06)
   useEffect(() => {
     const abortActiveGesture = () => {
       if (activePointerIdRef.current !== null) {
@@ -217,7 +209,6 @@ export default function PhoneController({ roomId, onSwitchRole }) {
     };
   }, [toolMode, penColor, penWidth, deactivateLaser, finalizeStroke]);
 
-  // Switching out of laser mode immediately clears any active laser dot
   const switchToolMode = (nextMode) => {
     if (toolMode === "laser" && nextMode !== "laser") {
       deactivateLaser();
@@ -227,7 +218,6 @@ export default function PhoneController({ roomId, onSwitchRole }) {
 
   const handlePadPointerDown = (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
-    // Ignore secondary touches (palm / 2nd finger rejection)
     if (activePointerIdRef.current !== null) return;
 
     const rect = padRef.current?.getBoundingClientRect();
@@ -238,7 +228,7 @@ export default function PhoneController({ roomId, onSwitchRole }) {
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      // ignore synthetic events
+      // ignore
     }
 
     if (toolMode === "laser") {
@@ -344,16 +334,15 @@ export default function PhoneController({ roomId, onSwitchRole }) {
         paddingRight: "env(safe-area-inset-right, 0px)",
       }}
     >
-      {/* Top Compact Status & Timer Header */}
       <header className="flex items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-900/90 px-3 py-2">
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={onSwitchRole}
-            className="rounded-lg border border-slate-700/80 bg-slate-800 px-2 py-1 font-mono text-xs font-semibold text-emerald-300 hover:bg-slate-700"
-            aria-label={`Connected to room ${roomId}. Tap to change room`}
+            className="rounded-lg border border-slate-700/80 bg-slate-800 px-2.5 py-1 font-mono text-xs font-semibold text-emerald-300 hover:bg-slate-700"
+            aria-label={`Room ${roomId}`}
           >
-            #{roomId}
+            {roomId}
           </button>
 
           <span
@@ -369,20 +358,11 @@ export default function PhoneController({ roomId, onSwitchRole }) {
               <WifiOff className="h-3 w-3" aria-hidden="true" />
             )}
             <span>
-              {isFirebase
-                ? isConnected
-                  ? "Live"
-                  : "Syncing"
-                : isDevRelay
-                  ? isConnected
-                    ? "Relay Live"
-                    : "Connecting"
-                  : "Local Sync"}
+              {isFirebase ? (isConnected ? "Live" : "Syncing") : isDevRelay ? "Relay" : "Local"}
             </span>
           </span>
         </div>
 
-        {/* Presentation Timer */}
         <div className="flex items-center gap-1.5">
           <span
             aria-label="Presentation timer"
@@ -393,7 +373,7 @@ export default function PhoneController({ roomId, onSwitchRole }) {
           <button
             type="button"
             onClick={() => setTimerRunning((r) => !r)}
-            aria-label={timerRunning ? "Pause presentation timer" : "Start presentation timer"}
+            aria-label={timerRunning ? "Pause timer" : "Start timer"}
             className="touch-target inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-200 hover:bg-slate-700"
           >
             {timerRunning ? (
@@ -405,7 +385,7 @@ export default function PhoneController({ roomId, onSwitchRole }) {
           <button
             type="button"
             onClick={resetTimer}
-            aria-label="Reset presentation timer"
+            aria-label="Reset timer"
             className="touch-target inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-800 p-1.5 text-slate-300 hover:bg-slate-700"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
@@ -413,20 +393,18 @@ export default function PhoneController({ roomId, onSwitchRole }) {
         </div>
       </header>
 
-      {/* Main Controller Workspace */}
       <main className="mx-auto flex w-full max-w-xl flex-1 flex-col gap-3 p-3">
-        {/* Room existence hint when joined manually */}
-        {!syncState.roomExists && (
+        {syncState.connectionError && (
           <div
-            role="status"
-            className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+            role="alert"
+            className="rounded-xl border border-red-500/30 bg-red-950/60 px-3 py-2 text-xs text-red-200"
           >
-            Waiting for Laptop Stage in room <code className="font-mono font-bold">{roomId}</code>. Make sure the laptop is open to the same room and sync mode.
+            {syncState.connectionError}
           </div>
         )}
 
-        {/* Primary Mode Selector: Laser | Draw | Eraser | Board Toggle */}
-        <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Controller tool mode">
+        {/* Mode Bar */}
+        <div className="grid grid-cols-4 gap-1.5" role="group" aria-label="Tool mode">
           <button
             type="button"
             aria-pressed={toolMode === "laser"}
@@ -466,7 +444,7 @@ export default function PhoneController({ roomId, onSwitchRole }) {
             }`}
           >
             <Eraser className="h-4 w-4" aria-hidden="true" />
-            <span>Eraser</span>
+            <span>Erase</span>
           </button>
 
           <button
@@ -484,19 +462,15 @@ export default function PhoneController({ roomId, onSwitchRole }) {
             }`}
           >
             <Presentation className="h-4 w-4" aria-hidden="true" />
-            <span>{syncState.viewMode === "whiteboard" ? "Slide" : "Board"}</span>
+            <span>{syncState.viewMode === "whiteboard" ? "Slides" : "Board"}</span>
           </button>
         </div>
 
-        {/* 16:9 Aspect-Locked Touchpad with Mini-Canvas Mirror (FR-04, FR-05, TC-01) */}
+        {/* 16:9 Touchpad */}
         <div
           ref={padRef}
           role="application"
-          aria-label={
-            toolMode === "laser"
-              ? "16 by 9 laser pointer touchpad"
-              : "16 by 9 drawing canvas touchpad"
-          }
+          aria-label="Touchpad"
           onPointerDown={handlePadPointerDown}
           onPointerMove={handlePadPointerMove}
           onPointerUp={handlePadPointerEnd}
@@ -520,22 +494,16 @@ export default function PhoneController({ roomId, onSwitchRole }) {
               : "controller-grid border-slate-700 bg-slate-900"
           }`}
         >
-          {/* Hint watermark */}
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4 text-center">
-            <p
-              className={`text-xs font-medium ${
-                syncState.viewMode === "whiteboard" ? "text-slate-400" : "text-slate-500"
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <span
+              className={`text-xs font-medium uppercase tracking-widest ${
+                syncState.viewMode === "whiteboard" ? "text-slate-400/70" : "text-slate-600"
               }`}
             >
-              {toolMode === "laser"
-                ? "Drag finger here to project live red laser"
-                : toolMode === "eraser"
-                  ? "Drag to erase strokes across both screens"
-                  : "Sketch here — 16:9 locked for zero distortion"}
-            </p>
+              {toolMode}
+            </span>
           </div>
 
-          {/* Live stroke mirror on the phone */}
           <div className="absolute inset-0 z-10">
             <WhiteboardCanvas
               strokes={syncState.strokes}
@@ -546,16 +514,14 @@ export default function PhoneController({ roomId, onSwitchRole }) {
             />
           </div>
 
-          {/* Local laser feedback */}
           <div className="absolute inset-0 z-20">
             <LaserOverlay laser={localLaser} size="sm" />
           </div>
         </div>
 
-        {/* Ink & Canvas Controls Strip */}
+        {/* Ink Controls */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2">
-          {/* Ink Colors */}
-          <div className="flex items-center gap-2" role="group" aria-label="Ink colors">
+          <div className="flex items-center gap-1.5" role="group" aria-label="Ink colors">
             {PEN_COLORS.map((c) => (
               <button
                 key={c.hex}
@@ -566,7 +532,7 @@ export default function PhoneController({ roomId, onSwitchRole }) {
                   setPenColor(c.hex);
                   if (toolMode !== "draw") switchToolMode("draw");
                 }}
-                className={`h-7 w-7 rounded-full border-2 transition ${
+                className={`h-6 w-6 rounded-full border-2 transition ${
                   penColor === c.hex && toolMode === "draw"
                     ? "scale-110 border-white ring-2 ring-emerald-400/60"
                     : "border-slate-700"
@@ -576,7 +542,6 @@ export default function PhoneController({ roomId, onSwitchRole }) {
             ))}
           </div>
 
-          {/* Stroke Width + Shape Snap + Undo/Clear */}
           <div className="flex items-center gap-1.5">
             {STROKE_WIDTHS.map((w) => (
               <button
@@ -598,22 +563,21 @@ export default function PhoneController({ roomId, onSwitchRole }) {
               type="button"
               aria-pressed={autoShape}
               onClick={() => setAutoShape((v) => !v)}
-              aria-label="Toggle geometric auto-shape snapping"
-              className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 text-xs font-medium transition ${
+              aria-label="Shape snap"
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition ${
                 autoShape
                   ? "border-violet-400/60 bg-violet-500/20 text-violet-200"
                   : "border-slate-700 bg-slate-800 text-slate-400"
               }`}
             >
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="hidden xs:inline">Snap</span>
             </button>
 
             <button
               type="button"
               onClick={handleUndo}
               disabled={syncState.strokeKeys.length === 0}
-              aria-label="Undo last stroke"
+              aria-label="Undo"
               className="inline-flex h-8 items-center justify-center rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-slate-200 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Undo2 className="h-4 w-4" aria-hidden="true" />
@@ -623,7 +587,7 @@ export default function PhoneController({ roomId, onSwitchRole }) {
               type="button"
               onClick={handleClear}
               disabled={syncState.strokeKeys.length === 0}
-              aria-label={clearConfirm ? "Tap again to confirm clearing all strokes" : "Clear canvas"}
+              aria-label={clearConfirm ? "Confirm clear" : "Clear"}
               className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-40 ${
                 clearConfirm
                   ? "border-red-500 bg-red-600 text-white"
@@ -631,12 +595,12 @@ export default function PhoneController({ roomId, onSwitchRole }) {
               }`}
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              {clearConfirm && <span>Sure?</span>}
+              {clearConfirm && <span>Clear?</span>}
             </button>
           </div>
         </div>
 
-        {/* Thumb-Friendly Slide Clicker */}
+        {/* Slide Clicker */}
         <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
           <button
             type="button"
@@ -645,14 +609,11 @@ export default function PhoneController({ roomId, onSwitchRole }) {
             className="touch-target flex items-center justify-center gap-1.5 rounded-2xl border border-slate-700 bg-slate-900 py-3.5 text-sm font-semibold text-slate-100 shadow transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
           >
             <ChevronLeft className="h-5 w-5" aria-hidden="true" />
-            <span>Previous</span>
+            <span>Prev</span>
           </button>
 
-          <div className="px-2 text-center">
-            <div className="font-mono text-sm font-bold text-white">
-              {clampedSlide + 1} / {activeDeck.length}
-            </div>
-            <div className="text-[11px] text-slate-400">Slide</div>
+          <div className="px-2 text-center font-mono text-sm font-bold text-white">
+            {clampedSlide + 1} / {activeDeck.length}
           </div>
 
           <button
@@ -666,14 +627,14 @@ export default function PhoneController({ roomId, onSwitchRole }) {
           </button>
         </div>
 
-        {/* Private Speaker Notes Card (Exclusively on Phone Controller - FR-03) */}
+        {/* Speaker Notes */}
         <section
-          aria-label="Private speaker notes"
+          aria-label="Speaker notes"
           className="flex-1 rounded-2xl border border-slate-800 bg-slate-900/80 p-4"
         >
           <div className="mb-2 flex items-center justify-between gap-2">
             <h1 className="text-xs font-semibold uppercase tracking-wider text-emerald-400">
-              Private Speaker Notes
+              Notes
             </h1>
             <span className="truncate text-xs text-slate-400">
               {currentSlideObj?.title}
@@ -685,13 +646,6 @@ export default function PhoneController({ roomId, onSwitchRole }) {
               ? currentSlideObj.notes
               : "No speaker notes for this slide."}
           </p>
-
-          {nextSlideObj && (
-            <div className="mt-3 border-t border-slate-800 pt-2.5 text-xs text-slate-400">
-              <span className="font-medium text-slate-500">Up next: </span>
-              <span className="text-slate-300">{nextSlideObj.title}</span>
-            </div>
-          )}
         </section>
       </main>
     </div>

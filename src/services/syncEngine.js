@@ -51,9 +51,6 @@ function writeLocalRoom(roomId, state) {
   }
 }
 
-/**
- * Prunes expired local fallback rooms older than 24h to keep storage clean.
- */
 export function pruneStaleLocalRooms() {
   try {
     const keysToRemove = [];
@@ -75,12 +72,19 @@ export function pruneStaleLocalRooms() {
   }
 }
 
+function formatFirebaseError(err) {
+  const msg = err instanceof Error ? err.message : String(err || "");
+  if (msg.toLowerCase().includes("permission_denied")) {
+    return "Firebase permission denied. Publish rules in Realtime Database → Rules.";
+  }
+  return msg || "Firebase connection failed.";
+}
+
 /**
- * Creates a resilient room synchronization client that uses Firebase Realtime Database
- * when configured, and falls back to BroadcastChannel + localStorage for instant local
- * dual-tab demos without crashing.
+ * Creates a room synchronization client with isolated high-frequency laser callbacks
+ * so 25Hz laser telemetry never triggers full-page React re-renders.
  */
-export function createRoomSync({ roomId, role, onStateChange }) {
+export function createRoomSync({ roomId, role, onStateChange, onLaserChange }) {
   const clientId = createClientId();
   const { db, source: configSource, error: configError } = getFirebaseClient();
 
@@ -100,7 +104,6 @@ export function createRoomSync({ roomId, role, onStateChange }) {
     roomExists: false,
     currentSlide: 0,
     viewMode: "slide",
-    laser: { x: 0, y: 0, active: false },
     strokes: {},
     strokeKeys: [],
     liveStrokes: {},
@@ -109,9 +112,21 @@ export function createRoomSync({ roomId, role, onStateChange }) {
     clientId,
   };
 
+  let currentLaser = { x: 0, y: 0, active: false };
+
   const emit = () => {
     if (disposed) return;
     onStateChange({ ...state });
+  };
+
+  const emitLaser = (laser) => {
+    if (disposed) return;
+    currentLaser = {
+      x: Number.isFinite(laser?.x) ? Math.min(1, Math.max(0, laser.x)) : 0,
+      y: Number.isFinite(laser?.y) ? Math.min(1, Math.max(0, laser.y)) : 0,
+      active: Boolean(laser?.active),
+    };
+    onLaserChange?.(currentLaser);
   };
 
   // =========================================================================
@@ -125,6 +140,16 @@ export function createRoomSync({ roomId, role, onStateChange }) {
     const presenceRef = ref(db, `${base}/presence/controllers/${clientId}`);
     const laserRef = ref(db, `${base}/laser`);
     const liveStrokeRef = ref(db, `${base}/liveStrokes/${clientId}`);
+    let hasConnectedOnce = false;
+
+    // Diagnostic timeout if RTDB hasn't been created in Firebase Console (404) or is unreachable
+    const connectTimeout = window.setTimeout(() => {
+      if (!disposed && !hasConnectedOnce && state.connectionStatus !== "connected") {
+        state.connectionError =
+          "Cannot reach Firebase Realtime Database. Verify Realtime Database is enabled in Firebase Console and your Database URL is correct.";
+        emit();
+      }
+    }, 6500);
 
     const ensureHostRoom = async () => {
       try {
@@ -150,8 +175,7 @@ export function createRoomSync({ roomId, role, onStateChange }) {
         state.roomExists = true;
         emit();
       } catch (err) {
-        state.connectionError =
-          err instanceof Error ? err.message : "Failed to initialize Firebase room";
+        state.connectionError = formatFirebaseError(err);
         emit();
       }
     };
@@ -160,29 +184,34 @@ export function createRoomSync({ roomId, role, onStateChange }) {
       ensureHostRoom();
     }
 
-    const unsubConn = onValue(
-      connectedRef,
-      (snap) => {
-        const isConnected = snap.val() === true;
-        state.connectionStatus = isConnected ? "connected" : "reconnecting";
-        if (isConnected) {
-          state.connectionError = null;
-          if (role === "controller") {
-            set(presenceRef, { connectedAt: Date.now() }).catch(() => {});
-            onDisconnect(presenceRef).remove().catch(() => {});
-            onDisconnect(laserRef).set({ x: 0, y: 0, active: false }).catch(() => {});
-            onDisconnect(liveStrokeRef).remove().catch(() => {});
+    unsubs.push(
+      onValue(
+        connectedRef,
+        (snap) => {
+          const isConnected = snap.val() === true;
+          if (isConnected) {
+            hasConnectedOnce = true;
+            window.clearTimeout(connectTimeout);
+            state.connectionStatus = "connected";
+            state.connectionError = null;
+            if (role === "controller") {
+              set(presenceRef, { connectedAt: Date.now() }).catch(() => {});
+              onDisconnect(presenceRef).remove().catch(() => {});
+              onDisconnect(laserRef).set({ x: 0, y: 0, active: false }).catch(() => {});
+              onDisconnect(liveStrokeRef).remove().catch(() => {});
+            }
+          } else {
+            state.connectionStatus = hasConnectedOnce ? "reconnecting" : "connecting";
           }
+          emit();
+        },
+        (err) => {
+          state.connectionStatus = "disconnected";
+          state.connectionError = formatFirebaseError(err);
+          emit();
         }
-        emit();
-      },
-      (err) => {
-        state.connectionStatus = "disconnected";
-        state.connectionError = err.message;
-        emit();
-      }
+      )
     );
-    unsubs.push(unsubConn);
 
     unsubs.push(
       onValue(ref(db, `${base}/createdAt`), (snap) => {
@@ -207,19 +236,10 @@ export function createRoomSync({ roomId, role, onStateChange }) {
       })
     );
 
+    // Isolated laser listener: invokes onLaserChange only, never triggers full state emission
     unsubs.push(
       onValue(laserRef, (snap) => {
-        const val = snap.val();
-        if (val && typeof val === "object") {
-          state.laser = {
-            x: Number.isFinite(val.x) ? Math.min(1, Math.max(0, val.x)) : 0,
-            y: Number.isFinite(val.y) ? Math.min(1, Math.max(0, val.y)) : 0,
-            active: Boolean(val.active),
-          };
-        } else {
-          state.laser = { x: 0, y: 0, active: false };
-        }
-        emit();
+        emitLaser(snap.val());
       })
     );
 
@@ -257,8 +277,7 @@ export function createRoomSync({ roomId, role, onStateChange }) {
 
     const safeWrite = (promise) =>
       promise.catch((err) => {
-        state.connectionError =
-          err instanceof Error ? err.message : "Database write failed";
+        state.connectionError = formatFirebaseError(err);
         emit();
       });
 
@@ -306,6 +325,7 @@ export function createRoomSync({ roomId, role, onStateChange }) {
         safeWrite(set(ref(db, `${base}/deck`), slides || null)),
       destroy: () => {
         disposed = true;
+        window.clearTimeout(connectTimeout);
         if (role === "controller") {
           remove(presenceRef).catch(() => {});
           set(laserRef, { x: 0, y: 0, active: false }).catch(() => {});
@@ -353,15 +373,84 @@ export function createRoomSync({ roomId, role, onStateChange }) {
         state.roomExists = Boolean(next.roomExists);
         state.currentSlide = typeof next.currentSlide === "number" ? next.currentSlide : 0;
         state.viewMode = next.viewMode === "whiteboard" ? "whiteboard" : "slide";
-        state.laser = next.laser || { x: 0, y: 0, active: false };
         state.strokes = next.strokes || {};
         state.strokeKeys = Object.keys(state.strokes).sort();
         state.liveStrokes = next.liveStrokes || {};
         state.deck = Array.isArray(next.deck) && next.deck.length > 0 ? next.deck : null;
         state.controllerCount = typeof next.controllerCount === "number" ? next.controllerCount : 0;
         emit();
+        emitLaser(next.laser);
       } catch {
-        // ignore malformed SSE frame
+        // ignore
+      }
+    });
+
+    eventSource.addEventListener("laser", (event) => {
+      try {
+        emitLaser(JSON.parse(event.data));
+      } catch {
+        // ignore
+      }
+    });
+
+    eventSource.addEventListener("slide", (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        state.currentSlide = typeof data.currentSlide === "number" ? data.currentSlide : 0;
+        emit();
+      } catch {
+        // ignore
+      }
+    });
+
+    eventSource.addEventListener("viewMode", (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        state.viewMode = data.viewMode === "whiteboard" ? "whiteboard" : "slide";
+        emit();
+      } catch {
+        // ignore
+      }
+    });
+
+    eventSource.addEventListener("strokes", (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        state.strokes = data.strokes || {};
+        state.strokeKeys = Object.keys(state.strokes).sort();
+        emit();
+      } catch {
+        // ignore
+      }
+    });
+
+    eventSource.addEventListener("liveStrokes", (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        state.liveStrokes = data.liveStrokes || {};
+        emit();
+      } catch {
+        // ignore
+      }
+    });
+
+    eventSource.addEventListener("deck", (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        state.deck = Array.isArray(data.deck) && data.deck.length > 0 ? data.deck : null;
+        emit();
+      } catch {
+        // ignore
+      }
+    });
+
+    eventSource.addEventListener("presence", (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        state.controllerCount = typeof data.controllerCount === "number" ? data.controllerCount : 0;
+        emit();
+      } catch {
+        // ignore
       }
     });
 
@@ -501,9 +590,9 @@ export function createRoomSync({ roomId, role, onStateChange }) {
       case "BYE_CONTROLLER":
         peers.delete(msg.senderId);
         delete state.liveStrokes[msg.senderId];
-        state.laser = { x: 0, y: 0, active: false };
         refreshPeerCount();
         emit();
+        emitLaser({ x: 0, y: 0, active: false });
         break;
       case "SYNC_REQUEST":
         if (role === "laptop") {
@@ -536,8 +625,7 @@ export function createRoomSync({ roomId, role, onStateChange }) {
         emit();
         break;
       case "SET_LASER":
-        state.laser = msg.laser;
-        emit();
+        emitLaser(msg.laser);
         break;
       case "SET_LIVE_STROKE":
         if (msg.stroke) {
@@ -659,9 +747,8 @@ export function createRoomSync({ roomId, role, onStateChange }) {
         y: laser.y,
         active: Boolean(laser.active),
       };
-      state.laser = clean;
+      emitLaser(clean);
       broadcast({ type: "SET_LASER", laser: clean });
-      emit();
       return Promise.resolve();
     },
     setLiveStroke: (stroke) => {

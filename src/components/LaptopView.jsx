@@ -41,9 +41,23 @@ import ModalDialog from "./ModalDialog";
 import SlideDeckStage from "./SlideDeckStage";
 import WhiteboardCanvas from "./WhiteboardCanvas";
 
-const LAPTOP_PEN_COLORS = ["#ef4444", "#3b82f6", "#10b981", "#f59e0b", "#f8fafc", "#0f172a"];
+const PEN_COLORS = ["#ef4444", "#3b82f6", "#10b981", "#f59e0b", "#f8fafc", "#0f172a"];
 
-export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
+/**
+ * Isolated laser subscriber container so 25Hz laser updates never re-render
+ * LaptopView, SlideDeckStage, or WhiteboardCanvas.
+ */
+function StageLaserLayer({ registerListener }) {
+  const [laser, setLaser] = useState({ x: 0, y: 0, active: false });
+
+  useEffect(() => {
+    return registerListener(setLaser);
+  }, [registerListener]);
+
+  return <LaserOverlay laser={laser} />;
+}
+
+export default function LaptopView({ roomId, onNewRoom }) {
   const [syncState, setSyncState] = useState({
     mode: "local",
     configSource: "none",
@@ -52,20 +66,20 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
     roomExists: false,
     currentSlide: 0,
     viewMode: "slide",
-    laser: { x: 0, y: 0, active: false },
     strokes: {},
     strokeKeys: [],
     liveStrokes: {},
     deck: null,
     controllerCount: 0,
+    clientId: null,
   });
 
   const [syncVersion, setSyncVersion] = useState(0);
   const syncRef = useRef(null);
+  const laserListenersRef = useRef(new Set());
   const stageRef = useRef(null);
   const canvasRef = useRef(null);
 
-  // Modals & UI states
   const [qrOpen, setQrOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [firebaseOpen, setFirebaseOpen] = useState(false);
@@ -74,26 +88,22 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [announcement, setAnnouncement] = useState("");
 
-  // Optional local host pen so solo presenters can also draw directly on laptop
-  const [laptopDrawEnabled, setLaptopDrawEnabled] = useState(false);
-  const [laptopPenColor, setLaptopPenColor] = useState("#ef4444");
+  const [drawEnabled, setDrawEnabled] = useState(false);
+  const [penColor, setPenColor] = useState("#ef4444");
   const [localActiveStroke, setLocalActiveStroke] = useState(null);
   const activePointerIdRef = useRef(null);
   const activePointsRef = useRef([]);
 
-  // Custom LAN origin override for QR when running on localhost
   const [customOrigin, setCustomOrigin] = useState(() => window.location.origin);
   const isLocalhost =
     window.location.hostname === "localhost" ||
     window.location.hostname === "127.0.0.1";
 
-  // Markdown importer state
   const [markdownDraft, setMarkdownDraft] = useState(() =>
     deckToMarkdown(SAMPLE_DECK)
   );
   const [importError, setImportError] = useState("");
 
-  // Firebase runtime config form state
   const [fbForm, setFbForm] = useState(() => {
     const stored = getStoredFirebaseConfig();
     return {
@@ -114,16 +124,23 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
   const clampedSlide = clampSlideIndex(syncState.currentSlide, activeDeck.length);
   const currentSlideObj = activeDeck[clampedSlide] || activeDeck[0];
 
-  const announce = useCallback((msg) => {
-    setAnnouncement(msg);
+  const registerLaserListener = useCallback((fn) => {
+    laserListenersRef.current.add(fn);
+    return () => {
+      laserListenersRef.current.delete(fn);
+    };
   }, []);
 
-  // Initialize room sync engine
   useEffect(() => {
     const client = createRoomSync({
       roomId,
       role: "laptop",
       onStateChange: (next) => setSyncState(next),
+      onLaserChange: (laser) => {
+        for (const listener of laserListenersRef.current) {
+          listener(laser);
+        }
+      },
     });
     syncRef.current = client;
     return () => {
@@ -132,18 +149,14 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
     };
   }, [roomId, syncVersion]);
 
-  // Auto-reset clear confirmation after 3 seconds
   useEffect(() => {
     if (!clearConfirm) return;
     const t = window.setTimeout(() => setClearConfirm(false), 3000);
     return () => clearTimeout(t);
   }, [clearConfirm]);
 
-  // Track fullscreen changes cleanly
   useEffect(() => {
-    const onFsChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement));
-    };
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     document.addEventListener("fullscreenchange", onFsChange);
     return () => document.removeEventListener("fullscreenchange", onFsChange);
   }, []);
@@ -157,23 +170,23 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
     (nextIndex) => {
       const clamped = clampSlideIndex(nextIndex, activeDeck.length);
       syncRef.current?.setSlide(clamped);
-      announce(`Slide ${clamped + 1} of ${activeDeck.length}`);
+      setAnnouncement(`Slide ${clamped + 1} of ${activeDeck.length}`);
     },
-    [activeDeck.length, announce]
+    [activeDeck.length]
   );
 
   const handleToggleViewMode = useCallback(() => {
     const next = syncState.viewMode === "slide" ? "whiteboard" : "slide";
     syncRef.current?.setViewMode(next);
-    announce(next === "whiteboard" ? "Switched to Whiteboard mode" : "Switched to Slide Overlay mode");
-  }, [syncState.viewMode, announce]);
+    setAnnouncement(next === "whiteboard" ? "Whiteboard mode" : "Slide mode");
+  }, [syncState.viewMode]);
 
   const handleUndo = useCallback(() => {
     if (!syncState.strokeKeys.length) return;
     const lastKey = syncState.strokeKeys[syncState.strokeKeys.length - 1];
     syncRef.current?.undoStroke(lastKey);
-    announce("Undid last stroke");
-  }, [syncState.strokeKeys, announce]);
+    setAnnouncement("Undid stroke");
+  }, [syncState.strokeKeys]);
 
   const handleClear = useCallback(() => {
     if (!syncState.strokeKeys.length) return;
@@ -183,15 +196,13 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
     }
     syncRef.current?.clearStrokes();
     setClearConfirm(false);
-    announce("Cleared all strokes");
-  }, [syncState.strokeKeys.length, clearConfirm, announce]);
+    setAnnouncement("Cleared canvas");
+  }, [syncState.strokeKeys.length, clearConfirm]);
 
   const handleExportPng = useCallback(() => {
-    const ok = canvasRef.current?.exportPng(`decksync-${roomId}.png`);
-    if (ok) {
-      announce("Downloaded diagram PNG");
-    }
-  }, [roomId, announce]);
+    const ok = canvasRef.current?.exportPng(`slidesync-${roomId}.png`);
+    if (ok) setAnnouncement("Exported PNG");
+  }, [roomId]);
 
   const toggleFullscreen = useCallback(async () => {
     try {
@@ -201,11 +212,10 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
         await document.exitFullscreen();
       }
     } catch {
-      // Ignore if browser blocks fullscreen without gesture
+      // Ignore fullscreen denial
     }
   }, []);
 
-  // Keyboard shortcuts for presenter convenience (safely ignored inside modals/inputs)
   useEffect(() => {
     const onKeyDown = (e) => {
       if (qrOpen || importOpen || firebaseOpen) return;
@@ -230,9 +240,8 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [qrOpen, importOpen, firebaseOpen, clampedSlide, goToSlide, handleToggleViewMode, handleUndo]);
 
-  // Direct laptop drawing handlers (when laptopDrawEnabled is toggled on)
   const onStagePointerDown = (e) => {
-    if (!laptopDrawEnabled) return;
+    if (!drawEnabled) return;
     if (e.button !== 0 && e.pointerType === "mouse") return;
     if (activePointerIdRef.current !== null) return;
 
@@ -244,12 +253,12 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      // ignore synthetic events
+      // ignore
     }
 
     activePointsRef.current = [pt];
     setLocalActiveStroke({
-      color: laptopPenColor,
+      color: penColor,
       width: 3,
       tool: "pen",
       points: [pt],
@@ -257,7 +266,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
   };
 
   const onStagePointerMove = (e) => {
-    if (!laptopDrawEnabled || activePointerIdRef.current !== e.pointerId) return;
+    if (!drawEnabled || activePointerIdRef.current !== e.pointerId) return;
     const rect = stageRef.current?.getBoundingClientRect();
     const pt = normalizePoint(e.clientX, e.clientY, rect);
     if (!pt) return;
@@ -269,7 +278,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
     const nextPts = [...pts, pt];
     activePointsRef.current = nextPts;
     setLocalActiveStroke({
-      color: laptopPenColor,
+      color: penColor,
       width: 3,
       tool: "pen",
       points: nextPts,
@@ -290,10 +299,9 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
     activePointsRef.current = [];
     setLocalActiveStroke(null);
 
-    // TC-05: reject single-tap 1-point strokes
     if (pts.length >= 2) {
       syncRef.current?.pushStroke({
-        color: laptopPenColor,
+        color: penColor,
         width: 3,
         tool: "pen",
         points: pts,
@@ -307,7 +315,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
       setCopiedUrl(true);
       setTimeout(() => setCopiedUrl(false), 2000);
     } catch {
-      // Fallback select not needed if user can copy manually
+      // ignore
     }
   };
 
@@ -315,14 +323,14 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
     e.preventDefault();
     const parsed = parseMarkdownDeck(markdownDraft);
     if (parsed.length === 0) {
-      setImportError("Please enter at least one slide with a heading or bullet text.");
+      setImportError("Add at least one slide heading or bullet point.");
       return;
     }
     setImportError("");
     syncRef.current?.setDeck(parsed);
     syncRef.current?.setSlide(0);
     setImportOpen(false);
-    announce(`Imported ${parsed.length} slides`);
+    setAnnouncement(`Loaded ${parsed.length} slides`);
   };
 
   const handleResetDeck = () => {
@@ -331,13 +339,12 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
     syncRef.current?.setSlide(0);
     setImportError("");
     setImportOpen(false);
-    announce("Restored built-in DeckSync sample deck");
   };
 
   const handleSaveFirebase = (e) => {
     e.preventDefault();
     if (!validateFirebaseConfig(fbForm)) {
-      setFbError("Please provide a valid Firebase API Key and Realtime Database URL (https://...).");
+      setFbError("Enter a valid Firebase API Key and Realtime Database URL.");
       return;
     }
     saveStoredFirebaseConfig(fbForm);
@@ -345,7 +352,6 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
     setFbError("");
     setFirebaseOpen(false);
     setSyncVersion((v) => v + 1);
-    announce("Updated Firebase configuration and reconnected");
   };
 
   const handleClearFirebase = () => {
@@ -355,36 +361,41 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
     setFbError("");
     setFirebaseOpen(false);
     setSyncVersion((v) => v + 1);
-    announce("Switched to Local BroadcastChannel Sync Mode");
   };
 
   const isFirebase = syncState.mode === "firebase";
   const isDevRelay = syncState.mode === "dev-relay";
   const isConnected = syncState.connectionStatus === "connected";
 
+  const statusLabel = isFirebase
+    ? isConnected
+      ? "Live"
+      : "Connecting"
+    : isDevRelay
+      ? isConnected
+        ? "Relay"
+        : "Connecting"
+      : "Local";
+
   return (
     <div className="flex min-h-[100dvh] flex-col bg-slate-950 text-slate-100">
-      {/* Screen-reader live status region */}
       <div className="sr-only" aria-live="polite" aria-atomic="true">
         {announcement}
       </div>
 
-      {/* Studio Top Bar */}
+      {/* Minimal Studio Header */}
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 bg-slate-900/75 px-4 py-2.5 backdrop-blur">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400 ring-1 ring-emerald-500/30">
               <Presentation className="h-4 w-4" aria-hidden="true" />
             </div>
-            <div>
-              <h1 className="text-sm font-semibold tracking-tight text-white">
-                DeckSync <span className="text-xs font-normal text-slate-400">Presenter Stage</span>
-              </h1>
-            </div>
+            <h1 className="text-sm font-semibold tracking-tight text-white">
+              SlideSync
+            </h1>
           </div>
 
-          <div className="flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-950/70 px-2.5 py-1 text-xs">
-            <span className="text-slate-400">Room</span>
+          <div className="flex items-center gap-1 rounded-lg border border-slate-700/80 bg-slate-950/70 px-2.5 py-1 text-xs">
             <code className="font-mono font-semibold tracking-wider text-emerald-300">
               {roomId}
             </code>
@@ -392,7 +403,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
               <button
                 type="button"
                 onClick={onNewRoom}
-                aria-label="Generate a new room code"
+                aria-label="New room code"
                 className="ml-1 inline-flex items-center justify-center rounded p-0.5 text-slate-400 transition hover:bg-slate-800 hover:text-emerald-300"
               >
                 <RefreshCw className="h-3 w-3" aria-hidden="true" />
@@ -400,16 +411,15 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
             )}
           </div>
 
-          {/* Connection status badge */}
           <button
             type="button"
             onClick={() => setFirebaseOpen(true)}
-            className={`touch-target inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400 ${
+            className={`touch-target inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition ${
               isFirebase
                 ? isConnected
                   ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/20"
                   : "border-amber-500/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20"
-                : "border-cyan-500/30 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20"
+                : "border-slate-700 bg-slate-800/80 text-slate-300 hover:bg-slate-800"
             }`}
           >
             {isFirebase ? (
@@ -421,33 +431,18 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
             ) : (
               <Database className="h-3.5 w-3.5" aria-hidden="true" />
             )}
-            <span>
-              {isFirebase
-                ? isConnected
-                  ? "Firebase Live"
-                  : "Reconnecting..."
-                : isDevRelay
-                  ? isConnected
-                    ? "Live Device Relay"
-                    : "Connecting Relay..."
-                  : "Local Tab Sync"}
-            </span>
+            <span>{statusLabel}</span>
           </button>
 
-          {/* Controller Presence */}
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs ${
               syncState.controllerCount > 0
                 ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
-                : "border-slate-700/80 bg-slate-900 text-slate-400"
+                : "border-slate-800 bg-slate-900 text-slate-400"
             }`}
           >
             <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>
-              {syncState.controllerCount > 0
-                ? `${syncState.controllerCount} Controller${syncState.controllerCount > 1 ? "s" : ""} Paired`
-                : "Waiting for Phone"}
-            </span>
+            <span>{syncState.controllerCount}</span>
           </span>
         </div>
 
@@ -455,45 +450,37 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
           <button
             type="button"
             onClick={() => setQrOpen(true)}
-            className="touch-target inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-emerald-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-300"
+            className="touch-target inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-emerald-400"
           >
             <QrCode className="h-4 w-4" aria-hidden="true" />
-            <span>Pair Phone</span>
+            <span>Pair</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setImportOpen(true)}
+            className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
+          >
+            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Slides</span>
           </button>
 
           <a
             href={controllerUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
+            aria-label="Open controller in new tab"
+            className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-700"
           >
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Open Controller Tab</span>
+            <span className="hidden sm:inline">Remote</span>
           </a>
 
           <button
             type="button"
-            onClick={() => setImportOpen(true)}
-            className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
-          >
-            <FileText className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Import Markdown</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onSwitchToJoin}
-            className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 py-1.5 text-xs font-medium text-slate-300 transition hover:bg-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
-          >
-            <Smartphone className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Use as Phone</span>
-          </button>
-
-          <button
-            type="button"
             onClick={toggleFullscreen}
-            aria-label={isFullscreen ? "Exit fullscreen" : "Enter fullscreen"}
-            className="touch-target inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-800/80 p-1.5 text-slate-300 transition hover:bg-slate-700 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
+            aria-label={isFullscreen ? "Exit fullscreen" : "Fullscreen"}
+            className="touch-target inline-flex items-center justify-center rounded-lg border border-slate-700 bg-slate-800/80 p-1.5 text-slate-300 transition hover:bg-slate-700 hover:text-white"
           >
             {isFullscreen ? (
               <Minimize2 className="h-4 w-4" aria-hidden="true" />
@@ -504,24 +491,24 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
         </div>
       </header>
 
-      {/* Error banner if Firebase throws permission or network error */}
+      {/* Connection error banner only when Firebase errors */}
       {syncState.connectionError && (
         <div
           role="alert"
           className="flex items-center justify-between gap-3 border-b border-red-500/30 bg-red-950/60 px-4 py-2 text-xs text-red-200"
         >
-          <span>Sync warning: {syncState.connectionError}</span>
+          <span>{syncState.connectionError}</span>
           <button
             type="button"
             onClick={() => setFirebaseOpen(true)}
             className="rounded border border-red-400/40 px-2 py-0.5 text-xs font-medium text-red-100 hover:bg-red-900/50"
           >
-            Check Config
+            Configure
           </button>
         </div>
       )}
 
-      {/* Main 16:9 Stage Viewport */}
+      {/* 16:9 Presentation Stage */}
       <main className="flex flex-1 flex-col items-center justify-center gap-4 p-3 sm:p-5">
         <div className="relative w-full max-w-[1140px]">
           <div
@@ -530,27 +517,21 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
             onPointerMove={onStagePointerMove}
             onPointerUp={finishStageStroke}
             onPointerCancel={finishStageStroke}
-            style={laptopDrawEnabled ? { touchAction: "none" } : undefined}
+            style={drawEnabled ? { touchAction: "none" } : undefined}
             className={`relative aspect-video w-full overflow-hidden rounded-2xl border shadow-2xl transition-colors ${
               syncState.viewMode === "whiteboard"
                 ? "whiteboard-grid border-slate-300"
                 : "border-slate-700/80 bg-slate-950"
-            } ${laptopDrawEnabled ? "cursor-crosshair select-none" : ""}`}
+            } ${drawEnabled ? "cursor-crosshair select-none" : ""}`}
           >
-            {syncState.viewMode === "slide" ? (
+            {syncState.viewMode === "slide" && (
               <SlideDeckStage
                 slide={currentSlideObj}
                 slideIndex={clampedSlide}
                 totalSlides={activeDeck.length}
               />
-            ) : (
-              <div className="pointer-events-none absolute left-4 top-3 z-10 flex items-center gap-2 rounded-full border border-slate-200 bg-white/90 px-3 py-1 text-xs font-medium text-slate-600 shadow-sm">
-                <span className="h-2 w-2 rounded-full bg-emerald-500" />
-                <span>Whiteboard Mode · Slide {clampedSlide + 1} preserved</span>
-              </div>
             )}
 
-            {/* Synchronized High-DPI Whiteboard Canvas Layer */}
             <div className="absolute inset-0 z-20">
               <WhiteboardCanvas
                 ref={canvasRef}
@@ -562,41 +543,17 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
               />
             </div>
 
-            {/* Isolated Laser Pointer Overlay */}
-            <div className="absolute inset-0 z-30">
-              <LaserOverlay laser={syncState.laser} />
+            <div className="pointer-events-none absolute inset-0 z-30">
+              <StageLaserLayer registerListener={registerLaserListener} />
             </div>
-
-            {/* Subtle corner QR quick-trigger when no phone is connected */}
-            {syncState.controllerCount === 0 && (
-              <button
-                type="button"
-                onClick={() => setQrOpen(true)}
-                aria-label="Show pairing QR code"
-                className="group absolute bottom-4 right-4 z-40 hidden items-center gap-2.5 rounded-xl border border-slate-700/80 bg-slate-900/90 p-2 pr-3 text-left shadow-xl backdrop-blur transition hover:border-emerald-500/60 hover:bg-slate-900 sm:flex"
-              >
-                <div className="rounded-lg bg-white p-1.5">
-                  <QRCode value={controllerUrl} size={52} />
-                </div>
-                <div className="text-xs">
-                  <p className="font-semibold text-white group-hover:text-emerald-300">
-                    Scan to Control
-                  </p>
-                  <p className="font-mono text-[11px] text-slate-400">
-                    Room: {roomId}
-                  </p>
-                </div>
-              </button>
-            )}
           </div>
         </div>
 
-        {/* Presenter Control Dock */}
+        {/* Minimal Control Dock */}
         <nav
-          aria-label="Presenter controls"
+          aria-label="Stage controls"
           className="flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 px-3 py-2 shadow-xl backdrop-blur"
         >
-          {/* Slide Navigation */}
           <div className="flex items-center gap-1 pr-1">
             <button
               type="button"
@@ -608,7 +565,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
               <ChevronLeft className="h-4 w-4" aria-hidden="true" />
               <span className="hidden sm:inline">Prev</span>
             </button>
-            <span className="min-w-[4.5rem] text-center font-mono text-xs text-slate-300">
+            <span className="min-w-[4.25rem] text-center font-mono text-xs text-slate-300">
               {clampedSlide + 1} / {activeDeck.length}
             </span>
             <button
@@ -625,7 +582,6 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
 
           <div className="h-5 w-px bg-slate-800" aria-hidden="true" />
 
-          {/* Slide vs Whiteboard Mode Toggle */}
           <button
             type="button"
             aria-pressed={syncState.viewMode === "whiteboard"}
@@ -637,35 +593,34 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
             }`}
           >
             <Presentation className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{syncState.viewMode === "whiteboard" ? "Whiteboard On" : "Blank Board"}</span>
+            <span>{syncState.viewMode === "whiteboard" ? "Slides" : "Board"}</span>
           </button>
 
-          {/* Optional Direct Laptop Pen */}
           <button
             type="button"
-            aria-pressed={laptopDrawEnabled}
-            onClick={() => setLaptopDrawEnabled((v) => !v)}
+            aria-pressed={drawEnabled}
+            onClick={() => setDrawEnabled((v) => !v)}
             className={`touch-target inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-              laptopDrawEnabled
+              drawEnabled
                 ? "border-cyan-500/50 bg-cyan-500/20 text-cyan-200"
                 : "border-slate-700/80 bg-slate-800 text-slate-200 hover:bg-slate-700"
             }`}
           >
             <PenTool className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Laptop Pen</span>
+            <span>Draw</span>
           </button>
 
-          {laptopDrawEnabled && (
-            <div className="flex items-center gap-1 px-1" role="group" aria-label="Laptop pen color">
-              {LAPTOP_PEN_COLORS.map((c) => (
+          {drawEnabled && (
+            <div className="flex items-center gap-1 px-1" role="group" aria-label="Ink color">
+              {PEN_COLORS.map((c) => (
                 <button
                   key={c}
                   type="button"
-                  aria-label={`Select color ${c}`}
-                  aria-pressed={laptopPenColor === c}
-                  onClick={() => setLaptopPenColor(c)}
+                  aria-label={`Color ${c}`}
+                  aria-pressed={penColor === c}
+                  onClick={() => setPenColor(c)}
                   className={`h-5 w-5 rounded-full border-2 transition ${
-                    laptopPenColor === c ? "scale-110 border-white" : "border-slate-600"
+                    penColor === c ? "scale-110 border-white" : "border-slate-600"
                   }`}
                   style={{ backgroundColor: c }}
                 />
@@ -675,7 +630,6 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
 
           <div className="h-5 w-px bg-slate-800" aria-hidden="true" />
 
-          {/* Undo, Clear, Export */}
           <button
             type="button"
             onClick={handleUndo}
@@ -697,7 +651,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
             }`}
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{clearConfirm ? "Confirm Clear?" : "Clear"}</span>
+            <span>{clearConfirm ? "Confirm" : "Clear"}</span>
           </button>
 
           <button
@@ -706,45 +660,37 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
             className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition hover:bg-slate-700"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Export PNG</span>
+            <span>Export</span>
           </button>
         </nav>
       </main>
 
-      {/* 1. QR Code Pairing Modal */}
-      <ModalDialog open={qrOpen} onClose={() => setQrOpen(false)} title="Pair Smartphone Controller">
+      {/* QR Pairing Modal */}
+      <ModalDialog open={qrOpen} onClose={() => setQrOpen(false)} title="Pair Mobile Controller">
         <div className="flex flex-col items-center gap-4">
           <div className="rounded-2xl bg-white p-4 shadow-lg">
             <QRCode value={controllerUrl} size={184} />
           </div>
 
-          <div className="text-center">
-            <p className="text-sm text-slate-300">
-              Scan with your phone camera or enter room code{" "}
-              <code className="rounded bg-slate-800 px-2 py-0.5 font-mono text-sm font-bold text-emerald-300">
-                {roomId}
-              </code>
-            </p>
-          </div>
+          <p className="text-sm text-slate-300">
+            Room code:{" "}
+            <code className="rounded bg-slate-800 px-2 py-0.5 font-mono font-bold text-emerald-300">
+              {roomId}
+            </code>
+          </p>
 
           {isLocalhost && (
             <div className="w-full rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">
-              <p className="font-semibold">Localhost detected</p>
-              <p className="mt-1 text-amber-200/90">
-                A physical phone cannot reach <code>localhost</code>. To scan from your phone on local Wi-Fi, replace the URL origin below with your laptop&apos;s LAN IP (e.g. <code>http://192.168.1.25:5173</code>) or deploy to HTTPS.
-              </p>
-              <div className="mt-2">
-                <label htmlFor="qr-origin-input" className="mb-1 block text-[11px] font-medium text-amber-100">
-                  QR Base URL
-                </label>
-                <input
-                  id="qr-origin-input"
-                  type="url"
-                  value={customOrigin}
-                  onChange={(e) => setCustomOrigin(e.target.value)}
-                  className="w-full rounded-lg border border-amber-500/40 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-400 focus:outline-none"
-                />
-              </div>
+              <label htmlFor="qr-origin-input" className="mb-1 block font-medium text-amber-100">
+                Replace localhost with your LAN IP or HTTPS URL for mobile scanning
+              </label>
+              <input
+                id="qr-origin-input"
+                type="url"
+                value={customOrigin}
+                onChange={(e) => setCustomOrigin(e.target.value)}
+                className="w-full rounded-lg border border-amber-500/40 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100 focus:border-emerald-400 focus:outline-none"
+              />
             </div>
           )}
 
@@ -752,7 +698,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
             <input
               type="text"
               readOnly
-              aria-label="Controller pairing URL"
+              aria-label="Controller URL"
               value={controllerUrl}
               className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-300"
             />
@@ -775,21 +721,12 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
             </button>
           </div>
 
-          <div className="flex w-full justify-between gap-2 pt-1">
-            <a
-              href={controllerUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
-            >
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Open Controller in New Tab</span>
-            </a>
+          <div className="flex w-full justify-end">
             <button
               type="button"
               autoFocus
               onClick={() => setQrOpen(false)}
-              className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2 text-xs font-medium text-slate-200 hover:bg-slate-700"
+              className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
             >
               Done
             </button>
@@ -797,17 +734,17 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
         </div>
       </ModalDialog>
 
-      {/* 2. Markdown Slide Importer Modal (Section 9 v2 Feature) */}
+      {/* Markdown Slide Importer Modal */}
       <ModalDialog
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        title="Import Markdown Slide Deck"
+        title="Edit Slide Deck"
         maxWidthClass="max-w-2xl"
       >
         <form onSubmit={handleImportMarkdown} className="space-y-4">
           <div>
-            <label htmlFor="markdown-deck-input" className="mb-1.5 block text-xs font-medium text-slate-300">
-              Separate slides with <code>---</code> on its own line. Use <code>Notes:</code> for private phone speaker notes.
+            <label htmlFor="markdown-deck-input" className="mb-1.5 block text-xs text-slate-400">
+              Separate slides with <code>---</code> and add speaker notes with <code>Notes:</code>
             </label>
             <textarea
               id="markdown-deck-input"
@@ -831,7 +768,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-700"
             >
               <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Reset to Sample Deck</span>
+              <span>Reset</span>
             </button>
 
             <div className="flex items-center gap-2">
@@ -846,34 +783,25 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
                 type="submit"
                 className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
               >
-                Apply Slides &amp; Sync
+                Apply
               </button>
             </div>
           </div>
         </form>
       </ModalDialog>
 
-      {/* 3. Firebase Realtime Database Setup Modal */}
+      {/* Firebase Connection Modal */}
       <ModalDialog
         open={firebaseOpen}
         onClose={() => setFirebaseOpen(false)}
-        title="Sync Transport & Firebase Setup"
+        title="Sync Configuration"
       >
         <form onSubmit={handleSaveFirebase} className="space-y-4">
-          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs text-slate-300">
-            <p className="font-semibold text-white">
-              Active Mode:{" "}
-              <span className={isFirebase ? "text-emerald-400" : "text-cyan-300"}>
-                {isFirebase
-                  ? "Firebase Realtime Database (Cross-Network)"
-                  : isDevRelay
-                    ? "Vite Dev Relay (Cross-Device LAN / Tunnel)"
-                    : "Local BroadcastChannel (Same-Browser Tabs)"}
-              </span>
-            </p>
-            <p className="mt-1 text-slate-400">
-              To pair a physical phone over 4G/5G, configure Firebase Realtime Database keys in <code>.env.local</code> or paste them below.
-            </p>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2.5 text-xs text-slate-300">
+            Transport:{" "}
+            <span className={isFirebase ? "font-medium text-emerald-400" : "font-medium text-cyan-300"}>
+              {isFirebase ? "Firebase Realtime Database" : isDevRelay ? "Dev Relay" : "Local Browser Sync"}
+            </span>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -899,7 +827,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
                 type="text"
                 value={fbForm.projectId}
                 onChange={(e) => setFbForm((f) => ({ ...f, projectId: e.target.value }))}
-                placeholder="decksync-app"
+                placeholder="slidesync-745ea"
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
               />
             </div>
@@ -912,7 +840,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
                 type="url"
                 value={fbForm.databaseURL}
                 onChange={(e) => setFbForm((f) => ({ ...f, databaseURL: e.target.value }))}
-                placeholder="https://decksync-app-default-rtdb.firebaseio.com"
+                placeholder="https://slidesync-745ea-default-rtdb.firebaseio.com"
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
               />
             </div>
@@ -925,7 +853,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
                 type="text"
                 value={fbForm.authDomain}
                 onChange={(e) => setFbForm((f) => ({ ...f, authDomain: e.target.value }))}
-                placeholder="decksync-app.firebaseapp.com"
+                placeholder="slidesync-745ea.firebaseapp.com"
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
               />
             </div>
@@ -938,7 +866,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
                 type="text"
                 value={fbForm.appId}
                 onChange={(e) => setFbForm((f) => ({ ...f, appId: e.target.value }))}
-                placeholder="1:123456:web:abcdef"
+                placeholder="1:...:web:..."
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
               />
             </div>
@@ -956,7 +884,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
               onClick={handleClearFirebase}
               className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-2 text-xs font-medium text-slate-300 hover:bg-slate-700"
             >
-              Use Local Sync Mode
+              Reset
             </button>
             <div className="flex items-center gap-2">
               <button
@@ -970,7 +898,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
                 type="submit"
                 className="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
               >
-                Connect Firebase
+                Save &amp; Connect
               </button>
             </div>
           </div>

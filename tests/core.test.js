@@ -101,8 +101,8 @@ describe("markdown slide deck parser", () => {
     const parsed = parseMarkdownDeck(md);
     expect(parsed).toHaveLength(SAMPLE_DECK.length);
     expect(parsed[0].title).toBe(SAMPLE_DECK[0].title);
-    expect(parsed[0].notes).toContain("Welcome everyone!");
-    expect(parsed[0].code).toContain("URLSearchParams");
+    expect(parsed[0].notes).toBe(SAMPLE_DECK[0].notes);
+    expect(parsed[1].code).toContain("normalizePoint");
   });
 
   it("handles empty or whitespace-only markdown safely", () => {
