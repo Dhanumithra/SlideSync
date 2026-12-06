@@ -86,10 +86,16 @@ export function createRoomSync({ roomId, role, onStateChange }) {
 
   let disposed = false;
 
+  const useDevRelay =
+    !db &&
+    typeof EventSource !== "undefined" &&
+    typeof fetch !== "undefined" &&
+    Boolean(import.meta.env?.DEV);
+
   const state = {
-    mode: db ? "firebase" : "local",
+    mode: db ? "firebase" : useDevRelay ? "dev-relay" : "local",
     configSource,
-    connectionStatus: db ? "connecting" : "connected",
+    connectionStatus: db || useDevRelay ? "connecting" : "connected",
     connectionError: configError || null,
     roomExists: false,
     currentSlide: 0,
@@ -317,7 +323,102 @@ export function createRoomSync({ roomId, role, onStateChange }) {
   }
 
   // =========================================================================
-  // 2. LOCAL BROADCASTCHANNEL + LOCALSTORAGE FALLBACK MODE
+  // 2. VITE DEV CROSS-DEVICE RELAY (LAN Wi-Fi & HTTPS Tunnels)
+  // =========================================================================
+  if (useDevRelay) {
+    const relayUrl = `/__decksync-relay?room=${encodeURIComponent(roomId)}&clientId=${encodeURIComponent(clientId)}&role=${encodeURIComponent(role)}`;
+    const eventSource = new EventSource(relayUrl);
+
+    const postMutation = (payload) =>
+      fetch("/__decksync-relay", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ roomId, clientId, ...payload }),
+      }).catch((err) => {
+        state.connectionError =
+          err instanceof Error ? err.message : "Relay sync error";
+        emit();
+      });
+
+    eventSource.onopen = () => {
+      state.connectionStatus = "connected";
+      state.connectionError = null;
+      emit();
+    };
+
+    eventSource.addEventListener("state", (event) => {
+      try {
+        const next = JSON.parse(event.data);
+        state.connectionStatus = "connected";
+        state.roomExists = Boolean(next.roomExists);
+        state.currentSlide = typeof next.currentSlide === "number" ? next.currentSlide : 0;
+        state.viewMode = next.viewMode === "whiteboard" ? "whiteboard" : "slide";
+        state.laser = next.laser || { x: 0, y: 0, active: false };
+        state.strokes = next.strokes || {};
+        state.strokeKeys = Object.keys(state.strokes).sort();
+        state.liveStrokes = next.liveStrokes || {};
+        state.deck = Array.isArray(next.deck) && next.deck.length > 0 ? next.deck : null;
+        state.controllerCount = typeof next.controllerCount === "number" ? next.controllerCount : 0;
+        emit();
+      } catch {
+        // ignore malformed SSE frame
+      }
+    });
+
+    eventSource.onerror = () => {
+      if (!disposed) {
+        state.connectionStatus = "reconnecting";
+        emit();
+      }
+    };
+
+    const onPageHide = () => {
+      if (role === "controller" && typeof navigator?.sendBeacon === "function") {
+        navigator.sendBeacon(
+          "/__decksync-relay",
+          JSON.stringify({ roomId, clientId, type: "SET_LASER", laser: { x: 0, y: 0, active: false } })
+        );
+      }
+    };
+    window.addEventListener("pagehide", onPageHide);
+
+    emit();
+
+    return {
+      clientId,
+      setSlide: (index) => postMutation({ type: "SET_SLIDE", index }),
+      setViewMode: (viewMode) =>
+        postMutation({
+          type: "SET_VIEW_MODE",
+          viewMode: viewMode === "whiteboard" ? "whiteboard" : "slide",
+        }),
+      setLaser: (laser) =>
+        postMutation({
+          type: "SET_LASER",
+          laser: { x: laser.x, y: laser.y, active: Boolean(laser.active) },
+        }),
+      setLiveStroke: (stroke) =>
+        postMutation({ type: "SET_LIVE_STROKE", stroke: stroke || null }),
+      pushStroke: (stroke) => {
+        if (!stroke?.points || stroke.points.length < 2) return Promise.resolve();
+        return postMutation({ type: "PUSH_STROKE", stroke });
+      },
+      undoStroke: (lastKey) => {
+        if (!lastKey) return Promise.resolve();
+        return postMutation({ type: "UNDO_STROKE", key: lastKey });
+      },
+      clearStrokes: () => postMutation({ type: "CLEAR_STROKES" }),
+      setDeck: (slides) => postMutation({ type: "SET_DECK", deck: slides || null }),
+      destroy: () => {
+        disposed = true;
+        window.removeEventListener("pagehide", onPageHide);
+        eventSource.close();
+      },
+    };
+  }
+
+  // =========================================================================
+  // 3. LOCAL BROADCASTCHANNEL + LOCALSTORAGE FALLBACK MODE
   // =========================================================================
   pruneStaleLocalRooms();
 

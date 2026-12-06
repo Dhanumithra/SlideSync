@@ -331,6 +331,7 @@ export default function PhoneController({ roomId, onSwitchRole }) {
   };
 
   const isFirebase = syncState.mode === "firebase";
+  const isDevRelay = syncState.mode === "dev-relay";
   const isConnected = syncState.connectionStatus === "connected";
 
   return (
@@ -367,7 +368,17 @@ export default function PhoneController({ roomId, onSwitchRole }) {
             ) : (
               <WifiOff className="h-3 w-3" aria-hidden="true" />
             )}
-            <span>{isFirebase ? (isConnected ? "Live" : "Syncing") : "Local Sync"}</span>
+            <span>
+              {isFirebase
+                ? isConnected
+                  ? "Live"
+                  : "Syncing"
+                : isDevRelay
+                  ? isConnected
+                    ? "Relay Live"
+                    : "Connecting"
+                  : "Local Sync"}
+            </span>
           </span>
         </div>
 

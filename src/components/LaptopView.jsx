@@ -359,6 +359,7 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
   };
 
   const isFirebase = syncState.mode === "firebase";
+  const isDevRelay = syncState.mode === "dev-relay";
   const isConnected = syncState.connectionStatus === "connected";
 
   return (
@@ -425,7 +426,11 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
                 ? isConnected
                   ? "Firebase Live"
                   : "Reconnecting..."
-                : "Local Tab Sync"}
+                : isDevRelay
+                  ? isConnected
+                    ? "Live Device Relay"
+                    : "Connecting Relay..."
+                  : "Local Tab Sync"}
             </span>
           </button>
 
@@ -859,7 +864,11 @@ export default function LaptopView({ roomId, onSwitchToJoin, onNewRoom }) {
             <p className="font-semibold text-white">
               Active Mode:{" "}
               <span className={isFirebase ? "text-emerald-400" : "text-cyan-300"}>
-                {isFirebase ? "Firebase Realtime Database (Cross-Network)" : "Local BroadcastChannel (Same-Browser Tabs)"}
+                {isFirebase
+                  ? "Firebase Realtime Database (Cross-Network)"
+                  : isDevRelay
+                    ? "Vite Dev Relay (Cross-Device LAN / Tunnel)"
+                    : "Local BroadcastChannel (Same-Browser Tabs)"}
               </span>
             </p>
             <p className="mt-1 text-slate-400">
