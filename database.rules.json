@@ -4,20 +4,29 @@
       "$roomId": {
         ".read": true,
         ".write": true,
+        "status": {
+          ".validate": "newData.isString() && newData.val().length <= 32"
+        },
         "createdAt": {
           ".validate": "newData.isNumber() && newData.val() > 0"
         },
         "lastActiveAt": {
           ".validate": "newData.isNumber() && newData.val() > 0"
         },
+        "totalSlides": {
+          ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 300"
+        },
         "currentSlide": {
-          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 200"
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 300"
         },
         "viewMode": {
-          ".validate": "newData.isString() && (newData.val() === 'slide' || newData.val() === 'whiteboard')"
+          ".validate": "newData.isString() && (newData.val() === 'slides' || newData.val() === 'whiteboard')"
         },
-        "controllerMode": {
-          ".validate": "newData.isString() && (newData.val() === 'laser' || newData.val() === 'draw' || newData.val() === 'eraser')"
+        "slideAspect": {
+          ".validate": "newData.isNumber() && newData.val() >= 0.3 && newData.val() <= 4"
+        },
+        "activeSlidePreview": {
+          ".validate": "newData.isString() && newData.val().length <= 350000"
         },
         "laser": {
           "x": {
@@ -28,24 +37,23 @@
           },
           "active": {
             ".validate": "newData.isBoolean()"
-          },
-          "updatedAt": {
-            ".validate": "newData.isNumber()"
           }
         },
-        "strokes": {
-          "$strokeId": {
-            "color": {
-              ".validate": "newData.isString() && newData.val().length <= 20"
-            },
-            "width": {
-              ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 40"
-            },
-            "tool": {
-              ".validate": "newData.isString() && (newData.val() === 'pen' || newData.val() === 'eraser')"
-            },
-            "points": {
-              ".validate": "newData.hasChildren()"
+        "annotations": {
+          "$bucket": {
+            "$strokeId": {
+              "color": {
+                ".validate": "newData.isString() && newData.val().length <= 24"
+              },
+              "width": {
+                ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 40"
+              },
+              "tool": {
+                ".validate": "newData.isString() && (newData.val() === 'pen' || newData.val() === 'highlighter' || newData.val() === 'eraser')"
+              },
+              "points": {
+                ".validate": "newData.hasChildren()"
+              }
             }
           }
         }

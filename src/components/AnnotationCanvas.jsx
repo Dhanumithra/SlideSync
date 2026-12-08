@@ -1,12 +1,17 @@
 import { forwardRef, memo, useEffect, useImperativeHandle, useRef } from "react";
 
-function drawSmoothStroke(ctx, stroke, width, height, { remapWhiteToDark = false } = {}) {
+function drawStroke(ctx, stroke, width, height, { remapWhiteToDark = false } = {}) {
   const points = stroke?.points;
   if (!Array.isArray(points) || points.length < 2) return;
 
   ctx.save();
-  const isEraser = stroke.tool === "eraser";
+  const tool = stroke.tool || "pen";
+  const isEraser = tool === "eraser";
+  const isHighlighter = tool === "highlighter";
+
   ctx.globalCompositeOperation = isEraser ? "destination-out" : "source-over";
+  ctx.globalAlpha = isHighlighter ? 0.34 : 1;
+
   let strokeColor = stroke.color || "#ef4444";
   if (remapWhiteToDark && /^#(f8fafc|ffffff|fff)$/i.test(strokeColor)) {
     strokeColor = "#0f172a";
@@ -15,7 +20,8 @@ function drawSmoothStroke(ctx, stroke, width, height, { remapWhiteToDark = false
 
   const scaleFactor = Math.max(0.45, width / 960);
   const baseWidth = Number.isFinite(stroke.width) ? stroke.width : 3;
-  ctx.lineWidth = Math.max(1, baseWidth * (isEraser ? 2.8 : 1) * scaleFactor);
+  const multiplier = isHighlighter ? 3.8 : isEraser ? 3.2 : 1;
+  ctx.lineWidth = Math.max(1.5, baseWidth * multiplier * scaleFactor);
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
 
@@ -43,11 +49,11 @@ function drawSmoothStroke(ctx, stroke, width, height, { remapWhiteToDark = false
 }
 
 /**
- * High-DPI HTML5 2D Canvas renderer wrapped in React.memo so parent state updates
- * only redraw when stroke data actually changes.
+ * High-DPI HTML5 2D annotation canvas supporting Pen, Highlighter, and Eraser tools,
+ * live stroke previews, and full slide + annotation PNG compositing.
  */
-const WhiteboardCanvas = memo(
-  forwardRef(function WhiteboardCanvas(
+const AnnotationCanvas = memo(
+  forwardRef(function AnnotationCanvas(
     {
       strokes = {},
       strokeKeys = [],
@@ -79,7 +85,7 @@ const WhiteboardCanvas = memo(
       for (const key of keys) {
         const stroke = strokes[key];
         if (stroke) {
-          drawSmoothStroke(ctx, stroke, cssWidth, cssHeight);
+          drawStroke(ctx, stroke, cssWidth, cssHeight);
         }
       }
 
@@ -89,13 +95,13 @@ const WhiteboardCanvas = memo(
             continue;
           }
           if (live) {
-            drawSmoothStroke(ctx, live, cssWidth, cssHeight);
+            drawStroke(ctx, live, cssWidth, cssHeight);
           }
         }
       }
 
       if (localStroke) {
-        drawSmoothStroke(ctx, localStroke, cssWidth, cssHeight);
+        drawStroke(ctx, localStroke, cssWidth, cssHeight);
       }
     };
 
@@ -103,18 +109,48 @@ const WhiteboardCanvas = memo(
       ref,
       () => ({
         redraw: () => renderAllRef.current?.(),
-        exportPng: (filename = "slidesync-diagram.png") => {
+        exportAnnotatedPng: async ({
+          filename = "decksync-slide.png",
+          aspectRatio = 16 / 9,
+          isWhiteboard = false,
+          backgroundCanvas = null,
+          backgroundImageUrl = null,
+        } = {}) => {
           const exportW = 1920;
-          const exportH = 1080;
+          const exportH = Math.max(100, Math.round(exportW / (aspectRatio || 16 / 9)));
           const offscreen = document.createElement("canvas");
           offscreen.width = exportW;
           offscreen.height = exportH;
           const offCtx = offscreen.getContext("2d");
           if (!offCtx) return false;
 
-          offCtx.fillStyle = "#ffffff";
-          offCtx.fillRect(0, 0, exportW, exportH);
+          if (isWhiteboard) {
+            offCtx.fillStyle = "#ffffff";
+            offCtx.fillRect(0, 0, exportW, exportH);
+          } else if (backgroundCanvas) {
+            offCtx.fillStyle = "#0b0d12";
+            offCtx.fillRect(0, 0, exportW, exportH);
+            offCtx.drawImage(backgroundCanvas, 0, 0, exportW, exportH);
+          } else if (backgroundImageUrl) {
+            offCtx.fillStyle = "#0b0d12";
+            offCtx.fillRect(0, 0, exportW, exportH);
+            try {
+              const img = await new Promise((resolve, reject) => {
+                const el = new Image();
+                el.onload = () => resolve(el);
+                el.onerror = reject;
+                el.src = backgroundImageUrl;
+              });
+              offCtx.drawImage(img, 0, 0, exportW, exportH);
+            } catch {
+              // ignore image draw failure
+            }
+          } else {
+            offCtx.fillStyle = "#ffffff";
+            offCtx.fillRect(0, 0, exportW, exportH);
+          }
 
+          // Composite strokes on an independent layer so destination-out eraser only erases ink, not the slide
           const strokeLayer = document.createElement("canvas");
           strokeLayer.width = exportW;
           strokeLayer.height = exportH;
@@ -123,8 +159,8 @@ const WhiteboardCanvas = memo(
             const keys = strokeKeys.length > 0 ? strokeKeys : Object.keys(strokes || {}).sort();
             for (const key of keys) {
               if (strokes[key]) {
-                drawSmoothStroke(strokeCtx, strokes[key], exportW, exportH, {
-                  remapWhiteToDark: true,
+                drawStroke(strokeCtx, strokes[key], exportW, exportH, {
+                  remapWhiteToDark: isWhiteboard,
                 });
               }
             }
@@ -185,7 +221,7 @@ const WhiteboardCanvas = memo(
       <div ref={wrapperRef} className={`pointer-events-none relative h-full w-full ${className}`}>
         <canvas
           ref={canvasRef}
-          aria-label="Annotation canvas"
+          aria-label="Live annotation canvas"
           className="block h-full w-full"
         />
       </div>
@@ -193,4 +229,4 @@ const WhiteboardCanvas = memo(
   })
 );
 
-export default WhiteboardCanvas;
+export default AnnotationCanvas;

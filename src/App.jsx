@@ -2,8 +2,8 @@ import { Suspense, lazy, useCallback, useEffect, useState } from "react";
 import RoomJoinView from "./components/RoomJoinView";
 import { generateRoomId, isValidRoomId, sanitizeRoomId } from "./utils/coordinates";
 
-const LaptopView = lazy(() => import("./components/LaptopView"));
-const PhoneController = lazy(() => import("./components/PhoneController"));
+const HostStage = lazy(() => import("./components/HostStage"));
+const MobileController = lazy(() => import("./components/MobileController"));
 
 function readRouteFromLocation() {
   const params = new URLSearchParams(window.location.search);
@@ -48,7 +48,6 @@ export default function App() {
     setRoute({ role: nextRole, roomId: nextRoomId, needsUrlSync: false });
   }, []);
 
-  // Persist generated room ID into the URL so refreshing the laptop tab keeps the paired room
   useEffect(() => {
     if (route.role === "laptop" && route.needsUrlSync && route.roomId) {
       const url = new URL(window.location.href);
@@ -59,8 +58,8 @@ export default function App() {
 
   if (route.role === "controller" && route.roomId) {
     return (
-      <Suspense fallback={<LoadingFallback label="Loading Phone Controller..." />}>
-        <PhoneController
+      <Suspense fallback={<LoadingFallback label="Loading Controller..." />}>
+        <MobileController
           roomId={route.roomId}
           onSwitchRole={() => updateUrlAndRoute("join", "")}
         />
@@ -79,10 +78,9 @@ export default function App() {
   }
 
   return (
-    <Suspense fallback={<LoadingFallback label="Loading Presenter Stage..." />}>
-      <LaptopView
+    <Suspense fallback={<LoadingFallback label="Loading Studio..." />}>
+      <HostStage
         roomId={route.roomId}
-        onSwitchToJoin={() => updateUrlAndRoute("join", "")}
         onNewRoom={() => updateUrlAndRoute("laptop", generateRoomId())}
       />
     </Suspense>
@@ -91,8 +89,8 @@ export default function App() {
 
 function LoadingFallback({ label }) {
   return (
-    <main className="flex min-h-[100dvh] items-center justify-center bg-slate-950 text-sm text-slate-300">
-      <div className="rounded-xl border border-slate-800 bg-slate-900 px-5 py-3 shadow-lg">
+    <main className="flex min-h-[100dvh] items-center justify-center bg-[#0B0D12] text-sm text-zinc-300">
+      <div className="rounded-xl border border-zinc-800 bg-[#161A23] px-5 py-3 shadow-lg">
         {label}
       </div>
     </main>

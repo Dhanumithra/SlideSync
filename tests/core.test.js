@@ -9,8 +9,7 @@ import {
   trySnapShape,
 } from "../src/utils/coordinates.js";
 import { throttle } from "../src/utils/throttle.js";
-import { deckToMarkdown, parseMarkdownDeck } from "../src/utils/markdownDeck.js";
-import { SAMPLE_DECK } from "../src/data/sampleDeck.js";
+import { createSampleDeck, parseUploadedDeck } from "../src/lib/deckParser.js";
 
 describe("coordinates & boundary clamping", () => {
   it("normalizes coordinates into [0, 1] and clamps out-of-bounds drags", () => {
@@ -20,7 +19,7 @@ describe("coordinates & boundary clamping", () => {
     expect(normalizePoint(900, 500, rect)).toEqual({ x: 1, y: 1 });
   });
 
-  it("returns null on zero-dimension or invalid rects to prevent NaN writes", () => {
+  it("returns null on zero-dimension or invalid rects", () => {
     expect(normalizePoint(10, 10, { left: 0, top: 0, width: 0, height: 0 })).toBeNull();
     expect(normalizePoint(NaN, 10, { left: 0, top: 0, width: 100, height: 100 })).toBeNull();
   });
@@ -32,11 +31,11 @@ describe("coordinates & boundary clamping", () => {
     expect(isFarEnough(p1, { x: 0.505, y: 0.5 }, 0.004)).toBe(true);
   });
 
-  it("clamps slide indices across negative, overflow, and NaN inputs (TC-02)", () => {
-    expect(clampSlideIndex(-3, 6)).toBe(0);
-    expect(clampSlideIndex(99, 6)).toBe(5);
-    expect(clampSlideIndex(2.8, 6)).toBe(2);
-    expect(clampSlideIndex(NaN, 6)).toBe(0);
+  it("clamps slide indices across negative, overflow, and NaN inputs", () => {
+    expect(clampSlideIndex(-3, 5)).toBe(0);
+    expect(clampSlideIndex(99, 5)).toBe(4);
+    expect(clampSlideIndex(2.8, 5)).toBe(2);
+    expect(clampSlideIndex(NaN, 5)).toBe(0);
     expect(clampSlideIndex(3, 0)).toBe(0);
   });
 
@@ -75,18 +74,17 @@ describe("geometric shape snapping", () => {
   });
 });
 
-describe("throttle & stuck-laser cancellation (TC-06)", () => {
+describe("throttle & stuck-laser cancellation", () => {
   it("rate-limits rapid calls and cancels pending trailing writes on release", () => {
     vi.useFakeTimers();
     const spy = vi.fn();
-    const throttled = throttle(spy, 40);
+    const throttled = throttle(spy, 30);
 
     throttled({ x: 0.1, y: 0.1 });
     throttled({ x: 0.2, y: 0.2 });
     throttled({ x: 0.3, y: 0.3 });
     expect(spy).toHaveBeenCalledTimes(1);
 
-    // Cancel before trailing timer fires (simulates pointerup)
     throttled.cancel();
     vi.advanceTimersByTime(100);
     expect(spy).toHaveBeenCalledTimes(1);
@@ -95,18 +93,18 @@ describe("throttle & stuck-laser cancellation (TC-06)", () => {
   });
 });
 
-describe("markdown slide deck parser", () => {
-  it("round-trips SAMPLE_DECK cleanly and preserves private speaker notes", () => {
-    const md = deckToMarkdown(SAMPLE_DECK);
-    const parsed = parseMarkdownDeck(md);
-    expect(parsed).toHaveLength(SAMPLE_DECK.length);
-    expect(parsed[0].title).toBe(SAMPLE_DECK[0].title);
-    expect(parsed[0].notes).toBe(SAMPLE_DECK[0].notes);
-    expect(parsed[1].code).toContain("normalizePoint");
+describe("deckParser", () => {
+  it("builds a 5-slide sample deck with speaker notes", () => {
+    const deck = createSampleDeck();
+    expect(deck.slides).toHaveLength(5);
+    expect(deck.speakerNotes["0"]).toBeTruthy();
+    expect(deck.slides[0].aspectRatio).toBeCloseTo(16 / 9);
   });
 
-  it("handles empty or whitespace-only markdown safely", () => {
-    expect(parseMarkdownDeck("")).toEqual([]);
-    expect(parseMarkdownDeck("   \n  ")).toEqual([]);
+  it("rejects empty or unsupported file uploads gracefully", async () => {
+    await expect(parseUploadedDeck([])).rejects.toThrow("No files selected.");
+    await expect(parseUploadedDeck([{ name: "notes.txt", type: "text/plain" }])).rejects.toThrow(
+      "Unsupported file format"
+    );
   });
 });

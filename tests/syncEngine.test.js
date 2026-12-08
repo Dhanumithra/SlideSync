@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createRoomSync } from "../src/services/syncEngine.js";
+import { createRoomSync } from "../src/hooks/useRoomSync.js";
 
 function createMockBrowserEnv() {
   const storage = new Map();
@@ -60,7 +60,7 @@ function createMockBrowserEnv() {
   };
 }
 
-describe("Room synchronization & isolated laser updates", () => {
+describe("DeckSync v2 room sync: per-slide buckets, previews, notes & isolated laser", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     createMockBrowserEnv();
@@ -72,14 +72,14 @@ describe("Room synchronization & isolated laser updates", () => {
     delete globalThis.window;
   });
 
-  it("synchronizes state and isolates laser telemetry from full state updates", async () => {
+  it("syncs slide previews, speaker notes, per-slide annotations, whiteboard bucket, and isolated laser", async () => {
     let laptopState = null;
     let phoneState = null;
-    let laptopLaser = { x: 0, y: 0, active: false };
+    let laptopLaser = { x: 0.5, y: 0.5, active: false };
     let laptopStateUpdates = 0;
 
     const laptop = createRoomSync({
-      roomId: "k9m4x",
+      roomId: "abc12",
       role: "laptop",
       onStateChange: (s) => {
         laptopState = s;
@@ -91,7 +91,7 @@ describe("Room synchronization & isolated laser updates", () => {
     });
 
     const phone = createRoomSync({
-      roomId: "k9m4x",
+      roomId: "abc12",
       role: "controller",
       onStateChange: (s) => {
         phoneState = s;
@@ -101,52 +101,57 @@ describe("Room synchronization & isolated laser updates", () => {
     expect(laptopState.controllerCount).toBe(1);
     expect(phoneState.roomExists).toBe(true);
 
-    await phone.setSlide(2);
-    expect(laptopState.currentSlide).toBe(2);
+    // Sync slide count, preview thumbnail + aspect, and private speaker note
+    await laptop.setTotalSlides(10);
+    await laptop.setSlidePreview("data:image/jpeg;base64,thumb", 4 / 3);
+    await laptop.setSlideNote(0, "Introduce the core architecture.");
+    expect(phoneState.totalSlides).toBe(10);
+    expect(phoneState.activeSlidePreview).toBe("data:image/jpeg;base64,thumb");
+    expect(phoneState.slideAspect).toBeCloseTo(4 / 3);
+    expect(phoneState.speakerNotes["0"]).toBe("Introduce the core architecture.");
+
+    // Isolated laser updates never trigger full onStateChange
+    const beforeLaserUpdates = laptopStateUpdates;
+    await phone.setLaser({ x: 0.35, y: 0.72, active: true });
+    expect(laptopLaser).toEqual({ x: 0.35, y: 0.72, active: true });
+    expect(laptopStateUpdates).toBe(beforeLaserUpdates);
+
+    // Per-slide annotations vs whiteboard bucket isolation
+    await phone.pushStroke("slide_0", {
+      color: "#ef4444",
+      width: 4,
+      tool: "highlighter",
+      points: [
+        { x: 0.1, y: 0.2 },
+        { x: 0.5, y: 0.25 },
+      ],
+    });
+    expect(Object.keys(laptopState.annotations.slide_0 || {})).toHaveLength(1);
 
     await phone.setViewMode("whiteboard");
     expect(laptopState.viewMode).toBe("whiteboard");
 
-    // Laser updates fire onLaserChange WITHOUT causing full onStateChange re-renders
-    const updatesBeforeLaser = laptopStateUpdates;
-    await phone.setLaser({ x: 0.42, y: 0.68, active: true });
-    expect(laptopLaser).toEqual({ x: 0.42, y: 0.68, active: true });
-    expect(laptopStateUpdates).toBe(updatesBeforeLaser);
-
-    await phone.setLaser({ x: 0, y: 0, active: false });
-    expect(laptopLaser.active).toBe(false);
-
-    // Single-tap 1-point stroke rejection (TC-05)
-    await phone.pushStroke({ color: "#ef4444", width: 4, tool: "pen", points: [{ x: 0.2, y: 0.2 }] });
-    expect(laptopState.strokeKeys).toHaveLength(0);
-
-    // Valid multi-point stroke & deterministic Undo (FR-07)
-    await phone.pushStroke({
-      color: "#ef4444",
-      width: 4,
-      tool: "pen",
-      points: [
-        { x: 0.1, y: 0.1 },
-        { x: 0.4, y: 0.5 },
-      ],
-    });
-    expect(laptopState.strokeKeys).toHaveLength(1);
-
-    await laptop.undoStroke(laptopState.strokeKeys[0]);
-    expect(laptopState.strokeKeys).toHaveLength(0);
-    expect(phoneState.strokeKeys).toHaveLength(0);
-
-    await phone.pushStroke({
-      color: "#3b82f6",
+    await phone.pushStroke("whiteboard", {
+      color: "#06b6d4",
       width: 3,
       tool: "pen",
       points: [
-        { x: 0.2, y: 0.2 },
-        { x: 0.8, y: 0.8 },
+        { x: 0.3, y: 0.3 },
+        { x: 0.6, y: 0.6 },
       ],
     });
-    await phone.clearStrokes();
-    expect(laptopState.strokeKeys).toHaveLength(0);
+    expect(Object.keys(laptopState.annotations.whiteboard || {})).toHaveLength(1);
+    expect(Object.keys(laptopState.annotations.slide_0 || {})).toHaveLength(1);
+
+    // Clear only whiteboard bucket preserves slide_0 annotations
+    await phone.clearBucket("whiteboard");
+    expect(laptopState.annotations.whiteboard).toBeUndefined();
+    expect(Object.keys(laptopState.annotations.slide_0 || {})).toHaveLength(1);
+
+    // Undo slide_0 stroke
+    const slide0Key = Object.keys(laptopState.annotations.slide_0)[0];
+    await phone.undoStroke("slide_0", slide0Key);
+    expect(Object.keys(laptopState.annotations.slide_0 || {})).toHaveLength(0);
 
     phone.destroy();
     expect(laptopState.controllerCount).toBe(0);

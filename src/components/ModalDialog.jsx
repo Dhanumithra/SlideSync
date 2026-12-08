@@ -80,17 +80,17 @@ export default function ModalDialog({
       ref={dialogRef}
       closedby="any"
       aria-labelledby={titleId}
-      className={`m-auto w-full ${maxWidthClass} overflow-y-auto rounded-2xl border border-slate-700/80 bg-slate-900 p-0 text-slate-100 shadow-2xl`}
+      className={`m-auto w-full ${maxWidthClass} overflow-y-auto rounded-2xl border border-zinc-800 bg-[#161A23] p-0 text-zinc-100 shadow-2xl`}
     >
-      <div className="flex items-center justify-between border-b border-slate-800 px-5 py-4">
-        <h1 id={titleId} className="text-lg font-semibold tracking-tight text-slate-50">
+      <div className="flex items-center justify-between border-b border-zinc-800 px-5 py-4">
+        <h1 id={titleId} className="text-lg font-semibold tracking-tight text-white">
           {title}
         </h1>
         <button
           type="button"
           onClick={() => dialogRef.current?.close()}
           aria-label={`Close ${title}`}
-          className="touch-target inline-flex items-center justify-center rounded-lg border border-slate-700/80 bg-slate-800/80 p-2 text-slate-300 transition hover:bg-slate-700 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-400"
+          className="touch-target inline-flex items-center justify-center rounded-lg border border-zinc-700/80 bg-zinc-800/80 p-2 text-zinc-300 transition hover:bg-zinc-700 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
         >
           <X className="h-4 w-4" aria-hidden="true" />
         </button>

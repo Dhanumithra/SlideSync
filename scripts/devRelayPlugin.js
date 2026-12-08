@@ -1,12 +1,10 @@
 /**
  * Zero-dependency Vite dev middleware providing granular SSE + POST
- * room synchronization so physical phones can pair with the laptop over
- * Wi-Fi or HTTPS tunnels before Firebase credentials are configured.
- * Active only during `vite dev` (never bundled into `dist/`).
+ * room synchronization matching the DeckSync Firebase schema.
  */
 
 const ROOM_TTL_MS = 24 * 60 * 60 * 1000;
-const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
 
 export function deckSyncDevRelayPlugin() {
   const rooms = new Map();
@@ -21,12 +19,16 @@ export function deckSyncDevRelayPlugin() {
     if (!room) {
       room = {
         createdAt: Date.now(),
+        status: "connected",
+        totalSlides: 5,
         currentSlide: 0,
-        viewMode: "slide",
-        laser: { x: 0, y: 0, active: false },
-        strokes: {},
+        viewMode: "slides",
+        slideAspect: 16 / 9,
+        activeSlidePreview: "",
+        laser: { x: 0.5, y: 0.5, active: false },
+        annotations: {},
         liveStrokes: {},
-        deck: null,
+        speakerNotes: {},
         controllers: new Set(),
         clients: new Set(),
       };
@@ -38,12 +40,16 @@ export function deckSyncDevRelayPlugin() {
   function fullSnapshot(room) {
     return {
       roomExists: true,
+      status: room.status,
+      totalSlides: room.totalSlides,
       currentSlide: room.currentSlide,
       viewMode: room.viewMode,
+      slideAspect: room.slideAspect,
+      activeSlidePreview: room.activeSlidePreview,
       laser: room.laser,
-      strokes: room.strokes,
+      annotations: room.annotations,
       liveStrokes: room.liveStrokes,
-      deck: room.deck,
+      speakerNotes: room.speakerNotes,
       controllerCount: room.controllers.size,
     };
   }
@@ -90,7 +96,6 @@ export function deckSyncDevRelayPlugin() {
             room.controllers.add(clientId);
           }
 
-          // Send full snapshot to the newly connected client and notify peers of controller count
           try {
             res.write(`event: state\ndata: ${JSON.stringify(fullSnapshot(room))}\n\n`);
           } catch {
@@ -111,8 +116,12 @@ export function deckSyncDevRelayPlugin() {
             room.clients.delete(res);
             if (role === "controller" && clientId) {
               room.controllers.delete(clientId);
-              delete room.liveStrokes[clientId];
-              room.laser = { x: 0, y: 0, active: false };
+              for (const bucket of Object.keys(room.liveStrokes)) {
+                if (room.liveStrokes[bucket]) {
+                  delete room.liveStrokes[bucket][clientId];
+                }
+              }
+              room.laser = { x: 0.5, y: 0.5, active: false };
               emitEvent(room, "presence", { controllerCount: room.controllers.size });
               emitEvent(room, "liveStrokes", { liveStrokes: room.liveStrokes });
               emitEvent(room, "laser", room.laser);
@@ -154,9 +163,27 @@ export function deckSyncDevRelayPlugin() {
                     emitEvent(room, "slide", { currentSlide: room.currentSlide });
                   }
                   break;
+                case "SET_TOTAL_SLIDES":
+                  if (Number.isFinite(msg.totalSlides)) {
+                    room.totalSlides = Math.max(1, Math.trunc(msg.totalSlides));
+                    emitEvent(room, "totalSlides", { totalSlides: room.totalSlides });
+                  }
+                  break;
                 case "SET_VIEW_MODE":
-                  room.viewMode = msg.viewMode === "whiteboard" ? "whiteboard" : "slide";
+                  room.viewMode = msg.viewMode === "whiteboard" ? "whiteboard" : "slides";
                   emitEvent(room, "viewMode", { viewMode: room.viewMode });
+                  break;
+                case "SET_PREVIEW":
+                  if (typeof msg.previewUrl === "string") {
+                    room.activeSlidePreview = msg.previewUrl;
+                    if (Number.isFinite(msg.slideAspect) && msg.slideAspect > 0) {
+                      room.slideAspect = msg.slideAspect;
+                    }
+                    emitEvent(room, "preview", {
+                      activeSlidePreview: room.activeSlidePreview,
+                      slideAspect: room.slideAspect,
+                    });
+                  }
                   break;
                 case "SET_LASER":
                   if (msg.laser && typeof msg.laser === "object") {
@@ -169,38 +196,57 @@ export function deckSyncDevRelayPlugin() {
                   }
                   break;
                 case "SET_LIVE_STROKE":
-                  if (msg.clientId) {
+                  if (msg.clientId && typeof msg.bucket === "string") {
+                    if (!room.liveStrokes[msg.bucket]) room.liveStrokes[msg.bucket] = {};
                     if (msg.stroke) {
-                      room.liveStrokes[msg.clientId] = msg.stroke;
+                      room.liveStrokes[msg.bucket][msg.clientId] = msg.stroke;
                     } else {
-                      delete room.liveStrokes[msg.clientId];
+                      delete room.liveStrokes[msg.bucket][msg.clientId];
                     }
                     emitEvent(room, "liveStrokes", { liveStrokes: room.liveStrokes });
                   }
                   break;
                 case "PUSH_STROKE":
-                  if (msg.stroke?.points && Array.isArray(msg.stroke.points) && msg.stroke.points.length >= 2) {
+                  if (
+                    typeof msg.bucket === "string" &&
+                    msg.stroke?.points &&
+                    Array.isArray(msg.stroke.points) &&
+                    msg.stroke.points.length >= 2
+                  ) {
+                    if (!room.annotations[msg.bucket]) room.annotations[msg.bucket] = {};
                     strokeSeq = (strokeSeq + 1) % 10000;
                     const key = `-${Date.now().toString().padStart(13, "0")}-${String(strokeSeq).padStart(4, "0")}`;
-                    room.strokes[key] = msg.stroke;
-                    emitEvent(room, "strokes", { strokes: room.strokes });
+                    room.annotations[msg.bucket][key] = msg.stroke;
+                    emitEvent(room, "annotations", { annotations: room.annotations });
                   }
                   break;
                 case "UNDO_STROKE":
-                  if (typeof msg.key === "string" && msg.key in room.strokes) {
-                    delete room.strokes[msg.key];
-                    emitEvent(room, "strokes", { strokes: room.strokes });
+                  if (typeof msg.bucket === "string" && typeof msg.key === "string") {
+                    if (room.annotations[msg.bucket]) {
+                      delete room.annotations[msg.bucket][msg.key];
+                      emitEvent(room, "annotations", { annotations: room.annotations });
+                    }
                   }
                   break;
-                case "CLEAR_STROKES":
-                  room.strokes = {};
-                  room.liveStrokes = {};
-                  emitEvent(room, "strokes", { strokes: room.strokes });
-                  emitEvent(room, "liveStrokes", { liveStrokes: room.liveStrokes });
+                case "CLEAR_BUCKET":
+                  if (typeof msg.bucket === "string") {
+                    delete room.annotations[msg.bucket];
+                    delete room.liveStrokes[msg.bucket];
+                    emitEvent(room, "annotations", { annotations: room.annotations });
+                    emitEvent(room, "liveStrokes", { liveStrokes: room.liveStrokes });
+                  }
                   break;
-                case "SET_DECK":
-                  room.deck = Array.isArray(msg.deck) && msg.deck.length > 0 ? msg.deck : null;
-                  emitEvent(room, "deck", { deck: room.deck });
+                case "SET_SPEAKER_NOTES":
+                  if (msg.speakerNotes && typeof msg.speakerNotes === "object") {
+                    room.speakerNotes = msg.speakerNotes;
+                    emitEvent(room, "speakerNotes", { speakerNotes: room.speakerNotes });
+                  }
+                  break;
+                case "SET_SLIDE_NOTE":
+                  if (typeof msg.index === "number" || typeof msg.index === "string") {
+                    room.speakerNotes[String(msg.index)] = typeof msg.note === "string" ? msg.note : "";
+                    emitEvent(room, "speakerNotes", { speakerNotes: room.speakerNotes });
+                  }
                   break;
                 default:
                   break;

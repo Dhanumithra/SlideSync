@@ -1,27 +1,30 @@
-# DeckSync — Cross-Device Whiteboard & Presentation Controller
+# DeckSync — Presentation Studio, Wireless Controller & Live Annotator
 
-DeckSync unifies **TabCast** (wireless slide clicker, laser pointer, and private speaker notes) and **SyncBoard** (live QR phone-to-laptop diagram canvas) into a zero-install dual-screen web application.
+DeckSync turns any laptop into a presentation stage and any smartphone into a wireless slide clicker, red laser pointer, live slide annotator, whiteboard pad, and private speaker-notes teleprompter via QR pairing.
 
-## Architecture Overview
+## Key Capabilities
 
-- **Dual-Role Stateless URL Router** ([src/App.jsx](file:///c:/Dhanu/PROJECTS/SlideSync/src/App.jsx)): Root URL launches the 16:9 **Laptop Presenter Stage** with a 5-character room ID (`k9m4x`) and scannable QR code (`/?room=k9m4x&role=controller`). Scanning opens the touch-locked **Phone Controller**.
-- **Resilient Multi-Mode Sync Engine** ([src/services/syncEngine.js](file:///c:/Dhanu/PROJECTS/SlideSync/src/services/syncEngine.js)):
-  - **Firebase Realtime Database Mode**: Sub-100ms WebSocket Pub/Sub over port 443 (`wss://`), bypassing campus/corporate symmetric NATs. Uses `.info/connected` heartbeats and `onDisconnect()` cleanup hooks for controller presence, active laser pointers, and mid-stroke streams.
-  - **Local BroadcastChannel Fallback Mode**: When `.env.local` is not yet configured, DeckSync automatically runs via `BroadcastChannel` + `localStorage` so you can immediately test dual-screen workflows across two browser tabs.
-- **Normalized Coordinate Projection [0, 1]** ([src/utils/coordinates.js](file:///c:/Dhanu/PROJECTS/SlideSync/src/utils/coordinates.js)): Maps pointer inputs into dimensionless NDC space across `aspect-video` (16:9) containers so circles stay circular across heterogeneous phone and laptop screens.
-- **Event Throttling & High-DPI Canvas** ([src/utils/throttle.js](file:///c:/Dhanu/PROJECTS/SlideSync/src/utils/throttle.js), [src/components/WhiteboardCanvas.jsx](file:///c:/Dhanu/PROJECTS/SlideSync/src/components/WhiteboardCanvas.jsx)): 40ms laser rate-limiting with `.cancel()` on pointer release, 50ms live mid-stroke streaming, `Δd ≥ 0.004` Euclidean distance filtering, and `ResizeObserver` + `devicePixelRatio` redraws.
+- **Client-Side Deck Rendering** ([src/lib/deckParser.js](file:///c:/Dhanu/PROJECTS/SlideSync/src/lib/deckParser.js)):
+  - Pixel-perfect `.pdf` decks rendered locally via `pdfjs-dist`.
+  - Client-side `.pptx` extraction via `jszip` (slides, embedded images, and speaker notes).
+  - PNG/JPG/WebP image slide sequences and a 1-click **5-slide Sample Deck**.
+  - Uploaded slide decks stay strictly inside the laptop browser's memory; only lightweight JSON state and a compressed `≤640px` active slide JPEG preview sync over Firebase.
+- **Real-Time Dual-Role Sync** ([src/hooks/useRoomSync.js](file:///c:/Dhanu/PROJECTS/SlideSync/src/hooks/useRoomSync.js), [src/lib/firebase.js](file:///c:/Dhanu/PROJECTS/SlideSync/src/lib/firebase.js)):
+  - Firebase Realtime Database (`rooms/{roomId}`) with per-slide annotation buckets (`annotations/slide_{index}` and `annotations/whiteboard`), isolated 30ms laser updates, live mid-stroke previews, and `onDisconnect()` cleanup.
+  - Built-in local/dev fallback modes when Firebase env vars are not yet configured.
+- **Host Stage & Mobile Controller** ([src/components/HostStage.jsx](file:///c:/Dhanu/PROJECTS/SlideSync/src/components/HostStage.jsx), [src/components/MobileController.jsx](file:///c:/Dhanu/PROJECTS/SlideSync/src/components/MobileController.jsx), [src/components/AnnotationCanvas.jsx](file:///c:/Dhanu/PROJECTS/SlideSync/src/components/AnnotationCanvas.jsx)):
+  - Aspect-locked `[0, 1]` coordinate projection between mobile preview and laptop stage.
+  - Pen, semi-transparent Highlighter, Eraser, Undo, Clear, Speaker Notes editor/teleprompter, Fullscreen auto-hiding dock, and high-resolution annotated PNG export.
 
-## Quick Start
+## Setup
 
 ```bash
 npm install
 npm run dev
 ```
 
-To enable cross-network phone-to-laptop sync over 4G/5G:
-1. Copy `.env.example` to `.env.local` and add your Firebase Web App credentials (or click the **Local Tab Sync / Firebase Live** badge in the top bar to enter credentials in-app).
-2. Apply [database.rules.json](file:///c:/Dhanu/PROJECTS/SlideSync/database.rules.json) in the Firebase Console under **Realtime Database → Rules**.
-3. Run `npm run dev -- --host` (or deploy to Vercel over HTTPS) so your physical phone can reach the URL encoded in the QR code.
+1. Copy [.env.example](file:///c:/Dhanu/PROJECTS/SlideSync/.env.example) to `.env.local` (or configure `VITE_FIREBASE_*` in Vercel Environment Variables).
+2. Publish [database.rules.json](file:///c:/Dhanu/PROJECTS/SlideSync/database.rules.json) in **Firebase Console → Build → Realtime Database → Rules**.
 
 ## Verification
 

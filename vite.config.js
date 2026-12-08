@@ -11,6 +11,7 @@ export default defineConfig({
         manualChunks: {
           "react-vendor": ["react", "react-dom"],
           "firebase-vendor": ["firebase/app", "firebase/database"],
+          "pdf-vendor": ["pdfjs-dist"],
         },
       },
     },
