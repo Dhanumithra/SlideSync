@@ -20,10 +20,10 @@
           ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 300"
         },
         "viewMode": {
-          ".validate": "newData.isString() && (newData.val() === 'slides' || newData.val() === 'whiteboard')"
+          ".validate": "newData.isString() && (newData.val() === 'slides' || newData.val() === 'slide' || newData.val() === 'whiteboard')"
         },
         "slideAspect": {
-          ".validate": "newData.isNumber() && newData.val() >= 0.3 && newData.val() <= 4"
+          ".validate": "newData.isNumber() && newData.val() >= 0.2 && newData.val() <= 5"
         },
         "activeSlidePreview": {
           ".validate": "newData.isString() && newData.val().length <= 350000"

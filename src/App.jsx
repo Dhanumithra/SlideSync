@@ -82,6 +82,7 @@ export default function App() {
       <HostStage
         roomId={route.roomId}
         onNewRoom={() => updateUrlAndRoute("laptop", generateRoomId())}
+        onSwitchToJoin={() => updateUrlAndRoute("join", "")}
       />
     </Suspense>
   );

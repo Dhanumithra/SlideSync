@@ -10,6 +10,8 @@ import {
   ExternalLink,
   FileUp,
   FolderOpen,
+  Home,
+  LogOut,
   Maximize2,
   Minimize2,
   PenTool,
@@ -25,6 +27,8 @@ import {
   Wifi,
   WifiOff,
   X,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import {
   createSampleDeck,
@@ -50,6 +54,9 @@ import LaserOverlay from "./LaserOverlay";
 import ModalDialog from "./ModalDialog";
 
 const PEN_COLORS = ["#ef4444", "#f59e0b", "#06b6d4", "#0f172a", "#f8fafc"];
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 3;
+const ZOOM_STEP = 0.25;
 
 function StageLaserLayer({ registerListener }) {
   const [laser, setLaser] = useState({ x: 0.5, y: 0.5, active: false });
@@ -134,7 +141,7 @@ const StructuredSlideCanvas = memo(function StructuredSlideCanvas({ slide }) {
   );
 });
 
-export default function HostStage({ roomId, onNewRoom }) {
+export default function HostStage({ roomId, onNewRoom, onSwitchToJoin }) {
   const { syncState, syncRef, registerLaserListener, reconnect } = useRoomSync({
     roomId,
     role: "laptop",
@@ -145,6 +152,10 @@ export default function HostStage({ roomId, onNewRoom }) {
   const [isParsingDeck, setIsParsingDeck] = useState(false);
   const [deckError, setDeckError] = useState("");
   const [dismissPptxBanner, setDismissPptxBanner] = useState(false);
+
+  const [zoom, setZoom] = useState(1);
+  const [isPanning, setIsPanning] = useState(false);
+  const panOriginRef = useRef(null);
 
   const [qrOpen, setQrOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
@@ -205,10 +216,10 @@ export default function HostStage({ roomId, onNewRoom }) {
     ? 16 / 9
     : activeSlide?.aspectRatio || syncState.slideAspect || 16 / 9;
 
-  // Compute exact fitted stage dimensions inside available viewport
+  // Base fitted dimensions at zoom = 1
   const stageDims = useMemo(() => {
-    const maxW = Math.max(240, viewportSize.width);
-    const maxH = Math.max(160, viewportSize.height);
+    const maxW = Math.max(240, viewportSize.width - 16);
+    const maxH = Math.max(160, viewportSize.height - 16);
     if (maxW / maxH > targetAspect) {
       const height = maxH;
       const width = Math.round(height * targetAspect);
@@ -218,6 +229,9 @@ export default function HostStage({ roomId, onNewRoom }) {
     const height = Math.round(width / targetAspect);
     return { width, height };
   }, [viewportSize.width, viewportSize.height, targetAspect]);
+
+  const zoomedWidth = Math.round(stageDims.width * zoom);
+  const zoomedHeight = Math.round(stageDims.height * zoom);
 
   // Cleanup deck resources on unmount or replace
   useEffect(() => {
@@ -248,14 +262,15 @@ export default function HostStage({ roomId, onNewRoom }) {
     };
   }, [deck]);
 
-  // Render active PDF slide onto dedicated Host <canvas>
+  // Render active PDF slide into an isolated offscreen canvas (prevents Y-axis inversion on concurrent/re-renders)
   useEffect(() => {
     if (!activeSlide || activeSlide.kind !== "pdf" || isWhiteboard) return;
     let cancelled = false;
+    let activeRenderTask = null;
 
     const renderPdf = async () => {
-      const canvas = pdfCanvasRef.current;
-      if (!canvas || !activeSlide.pdfDoc) return;
+      const targetCanvas = pdfCanvasRef.current;
+      if (!targetCanvas || !activeSlide.pdfDoc) return;
 
       try {
         const page = await activeSlide.pdfDoc.getPage(activeSlide.pageNumber);
@@ -263,28 +278,47 @@ export default function HostStage({ roomId, onNewRoom }) {
 
         const baseVp = page.getViewport({ scale: 1 });
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const desiredWidth = Math.max(640, stageDims.width * dpr);
-        const scale = Math.min(3, desiredWidth / baseVp.width);
+        const desiredWidth = Math.min(3840, Math.max(640, zoomedWidth * dpr));
+        const scale = Math.min(4, desiredWidth / baseVp.width);
         const viewport = page.getViewport({ scale });
 
-        canvas.width = Math.round(viewport.width);
-        canvas.height = Math.round(viewport.height);
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
+        const offscreen = document.createElement("canvas");
+        offscreen.width = Math.max(1, Math.round(viewport.width));
+        offscreen.height = Math.max(1, Math.round(viewport.height));
 
-        ctx.fillStyle = "#ffffff";
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: ctx, viewport }).promise;
+        activeRenderTask = page.render({
+          canvas: offscreen,
+          viewport,
+          background: "#ffffff",
+        });
+        await activeRenderTask.promise;
+
+        if (cancelled || !pdfCanvasRef.current) return;
+
+        const dest = pdfCanvasRef.current;
+        dest.width = offscreen.width;
+        dest.height = offscreen.height;
+        const destCtx = dest.getContext("2d");
+        if (destCtx) {
+          destCtx.setTransform(1, 0, 0, 1, 0, 0);
+          destCtx.clearRect(0, 0, dest.width, dest.height);
+          destCtx.drawImage(offscreen, 0, 0);
+        }
       } catch {
-        // Ignore cancelled/interrupted pdf render tasks
+        // Ignore cancelled render tasks when rapidly changing slides or zooming
       }
     };
 
     renderPdf();
     return () => {
       cancelled = true;
+      try {
+        activeRenderTask?.cancel();
+      } catch {
+        // ignore
+      }
     };
-  }, [activeSlide, isWhiteboard, stageDims.width]);
+  }, [activeSlide, isWhiteboard, zoomedWidth]);
 
   // Sync compressed JPEG preview to Firebase whenever active slide changes
   useEffect(() => {
@@ -363,6 +397,7 @@ export default function HostStage({ roomId, onNewRoom }) {
         prev?.cleanup?.();
         return nextDeck;
       });
+      setZoom(1);
       setDismissPptxBanner(false);
       setDeckError("");
       syncRef.current?.setTotalSlides(nextDeck.slides.length);
@@ -396,6 +431,31 @@ export default function HostStage({ roomId, onNewRoom }) {
     [applyParsedDeck]
   );
 
+  const handleGoHome = useCallback(() => {
+    setDeck((prev) => {
+      prev?.cleanup?.();
+      return null;
+    });
+    setZoom(1);
+    setDrawEnabled(false);
+    setDeckError("");
+    syncRef.current?.setSlidePreview("", 16 / 9);
+    syncRef.current?.setViewMode("slides");
+    setAnnouncement("Returned to Home");
+  }, [syncRef]);
+
+  const handleExitRoom = useCallback(() => {
+    setDeck((prev) => {
+      prev?.cleanup?.();
+      return null;
+    });
+    setZoom(1);
+    setDrawEnabled(false);
+    setDeckError("");
+    onNewRoom?.();
+    setAnnouncement("Exited room and started a new session");
+  }, [onNewRoom]);
+
   const goToSlide = useCallback(
     (idx) => {
       const clamped = clampSlideIndex(idx, totalSlides);
@@ -426,6 +486,13 @@ export default function HostStage({ roomId, onNewRoom }) {
     syncRef.current?.clearBucket(activeBucket);
     setClearConfirm(false);
   }, [bucketStrokeKeys.length, clearConfirm, activeBucket, syncRef]);
+
+  const adjustZoom = useCallback((delta) => {
+    setZoom((z) => {
+      const next = Math.round((z + delta) * 100) / 100;
+      return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
+    });
+  }, []);
 
   const handleExportPng = useCallback(async () => {
     if (!annotationRef.current) return;
@@ -482,6 +549,15 @@ export default function HostStage({ roomId, onNewRoom }) {
       } else if (e.key.toLowerCase() === "b") {
         e.preventDefault();
         handleToggleViewMode();
+      } else if ((e.ctrlKey || e.metaKey) && (e.key === "=" || e.key === "+")) {
+        e.preventDefault();
+        adjustZoom(ZOOM_STEP);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "-") {
+        e.preventDefault();
+        adjustZoom(-ZOOM_STEP);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === "0") {
+        e.preventDefault();
+        setZoom(1);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         handleUndo();
@@ -489,10 +565,36 @@ export default function HostStage({ roomId, onNewRoom }) {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [deck, qrOpen, notesOpen, firebaseOpen, clampedSlide, goToSlide, handleToggleViewMode, handleUndo]);
+  }, [deck, qrOpen, notesOpen, firebaseOpen, clampedSlide, goToSlide, handleToggleViewMode, adjustZoom, handleUndo]);
+
+  const onStageWheel = (e) => {
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      adjustZoom(e.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP);
+    }
+  };
 
   const onStagePointerDown = (e) => {
-    if (!drawEnabled) return;
+    if (!drawEnabled) {
+      // Allow drag-to-pan when zoomed in
+      if (zoom > 1 && e.button === 0 && stageViewportRef.current) {
+        activePointerIdRef.current = e.pointerId;
+        panOriginRef.current = {
+          x: e.clientX,
+          y: e.clientY,
+          scrollLeft: stageViewportRef.current.scrollLeft,
+          scrollTop: stageViewportRef.current.scrollTop,
+        };
+        setIsPanning(true);
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
     if (e.button !== 0 && e.pointerType === "mouse") return;
     if (activePointerIdRef.current !== null) return;
 
@@ -517,7 +619,17 @@ export default function HostStage({ roomId, onNewRoom }) {
   };
 
   const onStagePointerMove = (e) => {
-    if (!drawEnabled || activePointerIdRef.current !== e.pointerId) return;
+    if (activePointerIdRef.current !== e.pointerId) return;
+
+    if (!drawEnabled && panOriginRef.current && stageViewportRef.current) {
+      const dx = e.clientX - panOriginRef.current.x;
+      const dy = e.clientY - panOriginRef.current.y;
+      stageViewportRef.current.scrollLeft = panOriginRef.current.scrollLeft - dx;
+      stageViewportRef.current.scrollTop = panOriginRef.current.scrollTop - dy;
+      return;
+    }
+
+    if (!drawEnabled) return;
     const rect = stageBoxRef.current?.getBoundingClientRect();
     const pt = normalizePoint(e.clientX, e.clientY, rect);
     if (!pt) return;
@@ -545,8 +657,15 @@ export default function HostStage({ roomId, onNewRoom }) {
     } catch {
       // ignore
     }
-    const pts = activePointsRef.current;
     activePointerIdRef.current = null;
+
+    if (panOriginRef.current) {
+      panOriginRef.current = null;
+      setIsPanning(false);
+      return;
+    }
+
+    const pts = activePointsRef.current;
     activePointsRef.current = [];
     setLocalActiveStroke(null);
 
@@ -623,19 +742,24 @@ export default function HostStage({ roomId, onNewRoom }) {
         {announcement}
       </div>
 
-      {/* Top Studio Header (hidden automatically in fullscreen when dock hides) */}
+      {/* Top Studio Header */}
       <header
         className={`z-30 flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/80 bg-[#161A23]/80 px-4 py-2.5 backdrop-blur-xl transition-opacity duration-300 ${
           isFullscreen && !dockVisible ? "pointer-events-none opacity-0" : "opacity-100"
         }`}
       >
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleGoHome}
+            className="flex items-center gap-2 rounded-lg pr-1 text-left transition hover:opacity-85"
+            aria-label="DeckSync Home"
+          >
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400 ring-1 ring-amber-500/30">
               <Presentation className="h-4 w-4" aria-hidden="true" />
             </div>
             <h1 className="text-sm font-semibold tracking-tight text-white">DeckSync</h1>
-          </div>
+          </button>
 
           <div className="flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#0B0D12]/80 px-2.5 py-1 text-xs">
             <code className="font-mono font-semibold tracking-wider text-amber-400">
@@ -644,7 +768,7 @@ export default function HostStage({ roomId, onNewRoom }) {
             {onNewRoom && (
               <button
                 type="button"
-                onClick={onNewRoom}
+                onClick={handleExitRoom}
                 aria-label="New room code"
                 className="ml-1 rounded p-0.5 text-zinc-400 transition hover:bg-zinc-800 hover:text-amber-300"
               >
@@ -691,6 +815,17 @@ export default function HostStage({ roomId, onNewRoom }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {deck && (
+            <button
+              type="button"
+              onClick={handleGoHome}
+              className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700"
+            >
+              <Home className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Home</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setQrOpen(true)}
@@ -707,7 +842,7 @@ export default function HostStage({ roomId, onNewRoom }) {
               className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700"
             >
               <FolderOpen className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Change Deck</span>
+              <span className="hidden sm:inline">Change Deck</span>
             </button>
           )}
 
@@ -718,8 +853,18 @@ export default function HostStage({ roomId, onNewRoom }) {
             className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:bg-zinc-700"
           >
             <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Remote</span>
+            <span className="hidden md:inline">Remote</span>
           </a>
+
+          <button
+            type="button"
+            onClick={handleExitRoom}
+            aria-label="Exit room"
+            className="touch-target inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-800/80 px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition hover:border-red-500/40 hover:bg-red-950/40 hover:text-red-200"
+          >
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Exit Room</span>
+          </button>
 
           <button
             type="button"
@@ -736,7 +881,7 @@ export default function HostStage({ roomId, onNewRoom }) {
         </div>
       </header>
 
-      {/* Firebase / Setup Notice Banner */}
+      {/* Firebase Notice */}
       {!isFirebase && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/20 bg-amber-500/10 px-4 py-1.5 text-xs text-amber-200">
           <span>
@@ -797,9 +942,9 @@ export default function HostStage({ roomId, onNewRoom }) {
         }}
       />
 
-      {/* Main Content: Upload Landing Screen OR Active Presentation Stage */}
+      {/* Home Upload Landing OR Active Presentation Stage */}
       {!deck ? (
-        <main className="flex flex-1 items-center justify-center p-4 sm:p-8">
+        <main className="flex flex-1 items-center justify-center overflow-y-auto p-4 sm:p-8">
           <div
             onDragOver={(e) => {
               e.preventDefault();
@@ -858,8 +1003,19 @@ export default function HostStage({ roomId, onNewRoom }) {
               </button>
             </div>
 
-            {/* Quick Corner QR Card on Landing */}
-            <div className="mt-8 flex flex-col items-center gap-2 border-t border-zinc-800/80 pt-6">
+            {onSwitchToJoin && (
+              <div className="mt-4">
+                <button
+                  type="button"
+                  onClick={onSwitchToJoin}
+                  className="text-xs font-medium text-zinc-400 underline-offset-4 transition hover:text-amber-300 hover:underline"
+                >
+                  Joining an existing room as a remote controller?
+                </button>
+              </div>
+            )}
+
+            <div className="mt-7 flex flex-col items-center gap-2 border-t border-zinc-800/80 pt-6">
               <div className="rounded-xl bg-white p-2.5 shadow">
                 <QRCode value={controllerUrl} size={96} />
               </div>
@@ -871,11 +1027,12 @@ export default function HostStage({ roomId, onNewRoom }) {
           </div>
         </main>
       ) : (
-        <main className="relative flex flex-1 flex-col items-center justify-center overflow-hidden p-3 sm:p-5">
-          {/* Fitted Slide Container */}
+        <main className="relative flex flex-1 flex-col overflow-hidden p-3 sm:p-5">
+          {/* Scrollable Zoom Viewport using margin:auto so zoomed edges never clip */}
           <div
             ref={stageViewportRef}
-            className="flex h-full w-full flex-1 items-center justify-center overflow-hidden"
+            onWheel={onStageWheel}
+            className="flex flex-1 overflow-auto rounded-xl"
           >
             <div
               ref={stageBoxRef}
@@ -884,15 +1041,23 @@ export default function HostStage({ roomId, onNewRoom }) {
               onPointerUp={finishStageStroke}
               onPointerCancel={finishStageStroke}
               style={{
-                width: `${stageDims.width}px`,
-                height: `${stageDims.height}px`,
+                width: `${zoomedWidth}px`,
+                height: `${zoomedHeight}px`,
                 ...(drawEnabled ? { touchAction: "none" } : {}),
               }}
-              className={`relative overflow-hidden rounded-2xl border shadow-2xl transition-colors ${
+              className={`relative m-auto shrink-0 overflow-hidden rounded-2xl border shadow-2xl transition-colors ${
                 isWhiteboard
                   ? "whiteboard-grid border-zinc-300"
                   : "border-zinc-800 bg-[#0B0D12]"
-              } ${drawEnabled ? "cursor-crosshair select-none" : ""}`}
+              } ${
+                drawEnabled
+                  ? "cursor-crosshair select-none"
+                  : zoom > 1
+                    ? isPanning
+                      ? "cursor-grabbing select-none"
+                      : "cursor-grab select-none"
+                    : ""
+              }`}
             >
               {!isWhiteboard && activeSlide && (
                 <>
@@ -917,7 +1082,7 @@ export default function HostStage({ roomId, onNewRoom }) {
                 </>
               )}
 
-              {/* Transparent Drawing Canvas pinned strictly to slide bounds */}
+              {/* Transparent Drawing Canvas pinned tightly to exact slide bounds */}
               <div className="absolute inset-0 z-20">
                 <AnnotationCanvas
                   ref={annotationRef}
@@ -929,17 +1094,16 @@ export default function HostStage({ roomId, onNewRoom }) {
                 />
               </div>
 
-              {/* Isolated Glowing Red Laser Overlay */}
               <div className="pointer-events-none absolute inset-0 z-30">
                 <StageLaserLayer registerListener={registerLaserListener} />
               </div>
             </div>
           </div>
 
-          {/* Floating Minimalist Presenter Dock (Auto-hides in Fullscreen) */}
+          {/* Floating Minimalist Presenter Dock */}
           <nav
             aria-label="Presenter dock"
-            className={`z-40 mt-3 flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-zinc-800/90 bg-[#161A23]/90 px-3 py-2 shadow-2xl backdrop-blur-xl transition-all duration-300 ${
+            className={`z-40 mx-auto mt-3 flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-zinc-800/90 bg-[#161A23]/90 px-3 py-2 shadow-2xl backdrop-blur-xl transition-all duration-300 ${
               isFullscreen ? "fixed bottom-4 left-1/2 -translate-x-1/2" : ""
             } ${
               isFullscreen && !dockVisible
@@ -957,7 +1121,7 @@ export default function HostStage({ roomId, onNewRoom }) {
               >
                 <ChevronLeft className="h-4 w-4" aria-hidden="true" />
               </button>
-              <span className="min-w-[4.5rem] text-center font-mono text-xs font-medium text-zinc-300">
+              <span className="min-w-[4rem] text-center font-mono text-xs font-medium text-zinc-300">
                 {clampedSlide + 1} / {totalSlides}
               </span>
               <button
@@ -968,6 +1132,38 @@ export default function HostStage({ roomId, onNewRoom }) {
                 className="touch-target inline-flex items-center justify-center rounded-lg border border-zinc-700/80 bg-zinc-800 px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
               >
                 <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="h-5 w-px bg-zinc-800" aria-hidden="true" />
+
+            {/* Zoom In / Reset / Zoom Out */}
+            <div className="flex items-center gap-1" role="group" aria-label="Zoom controls">
+              <button
+                type="button"
+                onClick={() => adjustZoom(-ZOOM_STEP)}
+                disabled={zoom <= MIN_ZOOM}
+                aria-label="Zoom out"
+                className="touch-target inline-flex items-center justify-center rounded-lg border border-zinc-700/80 bg-zinc-800 px-2 py-1.5 text-xs text-zinc-200 transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom(1)}
+                aria-label="Reset zoom to 100%"
+                className="touch-target min-w-[3.25rem] rounded-lg border border-zinc-700/80 bg-zinc-800 px-2 py-1.5 font-mono text-xs text-zinc-200 transition hover:bg-zinc-700"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => adjustZoom(ZOOM_STEP)}
+                disabled={zoom >= MAX_ZOOM}
+                aria-label="Zoom in"
+                className="touch-target inline-flex items-center justify-center rounded-lg border border-zinc-700/80 bg-zinc-800 px-2 py-1.5 text-xs text-zinc-200 transition hover:bg-zinc-700 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
 

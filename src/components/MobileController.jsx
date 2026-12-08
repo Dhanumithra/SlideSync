@@ -6,7 +6,9 @@ import {
   ChevronUp,
   Crosshair,
   Eraser,
+  Hand,
   Highlighter,
+  LogOut,
   Pause,
   PenTool,
   Play,
@@ -16,6 +18,8 @@ import {
   Undo2,
   Wifi,
   WifiOff,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { useRoomSync } from "../hooks/useRoomSync";
 import {
@@ -53,10 +57,11 @@ export default function MobileController({ roomId, onSwitchRole }) {
     role: "controller",
   });
 
-  const [primaryTab, setPrimaryTab] = useState("laser"); // "laser" | "draw"
+  const [primaryTab, setPrimaryTab] = useState("laser"); // "laser" | "draw" | "pan"
   const [drawTool, setDrawTool] = useState("pen"); // "pen" | "highlighter" | "eraser"
   const [penColor, setPenColor] = useState("#ef4444");
   const [penWidth, setPenWidth] = useState(4);
+  const [mobileZoom, setMobileZoom] = useState(1);
   const [notesExpanded, setNotesExpanded] = useState(false);
   const [clearConfirm, setClearConfirm] = useState(false);
 
@@ -69,9 +74,13 @@ export default function MobileController({ roomId, onSwitchRole }) {
   const accumulatedMsRef = useRef(0);
   const startedAtRef = useRef(Date.now());
 
+  const padViewportRef = useRef(null);
   const padRef = useRef(null);
+  const [padBounds, setPadBounds] = useState({ width: 340, height: 240 });
+
   const activePointerIdRef = useRef(null);
   const activePointsRef = useRef([]);
+  const panStartRef = useRef(null);
   const throttledLaserRef = useRef(null);
   const throttledLiveStrokeRef = useRef(null);
 
@@ -87,6 +96,46 @@ export default function MobileController({ roomId, onSwitchRole }) {
   );
   const bucketLiveStrokes = syncState.liveStrokes?.[activeBucket] || {};
   const activeNote = syncState.speakerNotes?.[String(clampedSlide)] || "";
+
+  const targetAspect = isWhiteboard ? 16 / 9 : syncState.slideAspect || 16 / 9;
+
+  // Measure available container so portrait PDFs keep their exact aspect ratio without shrinking lengthwise
+  useEffect(() => {
+    const el = padViewportRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setPadBounds({ width: rect.width, height: rect.height });
+      }
+    };
+
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+
+  const fittedPad = useMemo(() => {
+    const maxW = Math.max(160, padBounds.width - 8);
+    const maxH = Math.max(140, padBounds.height - 8);
+    if (maxW / maxH > targetAspect) {
+      const height = maxH;
+      const width = Math.round(height * targetAspect);
+      return { width, height };
+    }
+    const width = maxW;
+    const height = Math.round(width / targetAspect);
+    return { width, height };
+  }, [padBounds.width, padBounds.height, targetAspect]);
+
+  const zoomedPadW = Math.round(fittedPad.width * mobileZoom);
+  const zoomedPadH = Math.round(fittedPad.height * mobileZoom);
 
   // Setup ~30ms laser throttle and ~45ms live stroke throttle
   useEffect(() => {
@@ -104,16 +153,18 @@ export default function MobileController({ roomId, onSwitchRole }) {
     };
   }, [syncRef]);
 
-  // Prevent mobile browser scroll / pull-to-refresh on the interactive canvas
+  // Prevent mobile browser scroll / pull-to-refresh while drawing or lasering (allow pan in Pan mode)
   useEffect(() => {
     const pad = padRef.current;
     if (!pad) return;
     const preventScroll = (e) => {
-      e.preventDefault();
+      if (primaryTab !== "pan") {
+        e.preventDefault();
+      }
     };
     pad.addEventListener("touchmove", preventScroll, { passive: false });
     return () => pad.removeEventListener("touchmove", preventScroll);
-  }, []);
+  }, [primaryTab]);
 
   // Drift-free stopwatch
   useEffect(() => {
@@ -172,7 +223,7 @@ export default function MobileController({ roomId, onSwitchRole }) {
         activePointerIdRef.current = null;
         if (primaryTab === "laser") {
           deactivateLaser();
-        } else {
+        } else if (primaryTab === "draw") {
           finalizeStroke(activeBucket, drawTool, penColor, penWidth);
         }
       } else {
@@ -205,6 +256,24 @@ export default function MobileController({ roomId, onSwitchRole }) {
     if (e.button !== 0 && e.pointerType === "mouse") return;
     if (activePointerIdRef.current !== null) return;
 
+    if (primaryTab === "pan") {
+      if (padViewportRef.current) {
+        activePointerIdRef.current = e.pointerId;
+        panStartRef.current = {
+          x: e.clientX,
+          y: e.clientY,
+          scrollLeft: padViewportRef.current.scrollLeft,
+          scrollTop: padViewportRef.current.scrollTop,
+        };
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
+
     const rect = padRef.current?.getBoundingClientRect();
     const pt = normalizePoint(e.clientX, e.clientY, rect);
     if (!pt) return;
@@ -233,6 +302,15 @@ export default function MobileController({ roomId, onSwitchRole }) {
 
   const handlePadPointerMove = (e) => {
     if (activePointerIdRef.current !== e.pointerId) return;
+
+    if (primaryTab === "pan" && panStartRef.current && padViewportRef.current) {
+      const dx = e.clientX - panStartRef.current.x;
+      const dy = e.clientY - panStartRef.current.y;
+      padViewportRef.current.scrollLeft = panStartRef.current.scrollLeft - dx;
+      padViewportRef.current.scrollTop = panStartRef.current.scrollTop - dy;
+      return;
+    }
+
     const rect = padRef.current?.getBoundingClientRect();
     const pt = normalizePoint(e.clientX, e.clientY, rect);
     if (!pt) return;
@@ -267,6 +345,11 @@ export default function MobileController({ roomId, onSwitchRole }) {
       }
     } catch {
       // ignore
+    }
+
+    if (primaryTab === "pan") {
+      panStartRef.current = null;
+      return;
     }
 
     if (primaryTab === "laser") {
@@ -306,11 +389,26 @@ export default function MobileController({ roomId, onSwitchRole }) {
     setClearConfirm(false);
   };
 
+  const adjustMobileZoom = (delta) => {
+    setMobileZoom((z) => {
+      const next = Math.min(3, Math.max(1, Math.round((z + delta) * 100) / 100));
+      if (next === 1 && primaryTab === "pan") {
+        setPrimaryTab("laser");
+      }
+      return next;
+    });
+  };
+
   const resetTimer = () => {
     setTimerRunning(false);
     accumulatedMsRef.current = 0;
     startedAtRef.current = Date.now();
     setElapsedSeconds(0);
+  };
+
+  const handleExitRoom = () => {
+    deactivateLaser();
+    onSwitchRole?.();
   };
 
   const isFirebase = syncState.mode === "firebase";
@@ -319,7 +417,7 @@ export default function MobileController({ roomId, onSwitchRole }) {
 
   return (
     <div
-      className="flex min-h-[100dvh] flex-col bg-[#0B0D12] text-zinc-100"
+      className="flex h-[100dvh] flex-col overflow-hidden bg-[#0B0D12] text-zinc-100"
       style={{
         overscrollBehavior: "none",
         paddingTop: "env(safe-area-inset-top, 0px)",
@@ -330,15 +428,10 @@ export default function MobileController({ roomId, onSwitchRole }) {
     >
       {/* Top Status Bar */}
       <header className="flex items-center justify-between gap-2 border-b border-zinc-800/80 bg-[#161A23]/90 px-3 py-2 backdrop-blur-xl">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={onSwitchRole}
-            className="rounded-lg border border-zinc-700 bg-zinc-800 px-2 py-1 font-mono text-xs font-semibold text-amber-400"
-            aria-label={`Room ${roomId}`}
-          >
+        <div className="flex items-center gap-1.5">
+          <span className="rounded-lg border border-zinc-700 bg-zinc-800 px-2 py-1 font-mono text-xs font-semibold text-amber-400">
             {roomId}
-          </button>
+          </span>
 
           <span
             className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
@@ -359,10 +452,9 @@ export default function MobileController({ roomId, onSwitchRole }) {
         </div>
 
         <span className="text-xs font-medium text-zinc-300">
-          Slide {clampedSlide + 1} of {totalSlides}
+          {clampedSlide + 1} / {totalSlides}
         </span>
 
-        {/* Stopwatch */}
         <div className="flex items-center gap-1">
           <span
             aria-label="Presentation stopwatch"
@@ -390,68 +482,132 @@ export default function MobileController({ roomId, onSwitchRole }) {
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
+          <button
+            type="button"
+            onClick={handleExitRoom}
+            aria-label="Exit room"
+            className="touch-target inline-flex items-center gap-1 rounded-lg border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-xs font-medium text-zinc-300 hover:border-red-500/40 hover:text-red-200"
+          >
+            <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden xs:inline">Exit</span>
+          </button>
         </div>
       </header>
 
-      <main className="mx-auto flex w-full max-w-xl flex-1 flex-col gap-3 p-3">
+      <main className="mx-auto flex w-full max-w-xl flex-1 flex-col gap-2.5 overflow-hidden p-3">
         {syncState.connectionError && (
           <div
             role="alert"
-            className="rounded-xl border border-red-500/40 bg-red-950/60 px-3 py-2 text-xs text-red-200"
+            className="rounded-xl border border-red-500/40 bg-red-950/60 px-3 py-1.5 text-xs text-red-200"
           >
             {syncState.connectionError}
           </div>
         )}
 
-        {/* Mode Switcher Tabs: Laser | Draw | Whiteboard */}
-        <div className="grid grid-cols-3 gap-2" role="group" aria-label="Controller mode">
-          <button
-            type="button"
-            aria-pressed={primaryTab === "laser"}
-            onClick={() => selectPrimaryTab("laser")}
-            className={`touch-target flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-semibold transition ${
-              primaryTab === "laser"
-                ? "border-red-500/60 bg-red-500/20 text-red-200"
-                : "border-zinc-800 bg-[#161A23] text-zinc-300"
-            }`}
-          >
-            <Crosshair className="h-4 w-4" aria-hidden="true" />
-            <span>Laser</span>
-          </button>
+        {/* Mode Switcher Tabs + Mobile Zoom Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="grid flex-1 grid-cols-3 gap-1.5" role="group" aria-label="Controller mode">
+            <button
+              type="button"
+              aria-pressed={primaryTab === "laser"}
+              onClick={() => selectPrimaryTab("laser")}
+              className={`touch-target flex items-center justify-center gap-1 rounded-xl border py-2 text-xs font-semibold transition ${
+                primaryTab === "laser"
+                  ? "border-red-500/60 bg-red-500/20 text-red-200"
+                  : "border-zinc-800 bg-[#161A23] text-zinc-300"
+              }`}
+            >
+              <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Laser</span>
+            </button>
 
-          <button
-            type="button"
-            aria-pressed={primaryTab === "draw"}
-            onClick={() => selectPrimaryTab("draw")}
-            className={`touch-target flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-semibold transition ${
-              primaryTab === "draw"
-                ? "border-amber-500/60 bg-amber-500/20 text-amber-200"
-                : "border-zinc-800 bg-[#161A23] text-zinc-300"
-            }`}
-          >
-            <PenTool className="h-4 w-4" aria-hidden="true" />
-            <span>Draw</span>
-          </button>
+            <button
+              type="button"
+              aria-pressed={primaryTab === "draw"}
+              onClick={() => selectPrimaryTab("draw")}
+              className={`touch-target flex items-center justify-center gap-1 rounded-xl border py-2 text-xs font-semibold transition ${
+                primaryTab === "draw"
+                  ? "border-amber-500/60 bg-amber-500/20 text-amber-200"
+                  : "border-zinc-800 bg-[#161A23] text-zinc-300"
+              }`}
+            >
+              <PenTool className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Draw</span>
+            </button>
 
-          <button
-            type="button"
-            aria-pressed={isWhiteboard}
-            onClick={() =>
-              syncRef.current?.setViewMode(isWhiteboard ? "slides" : "whiteboard")
-            }
-            className={`touch-target flex items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-semibold transition ${
-              isWhiteboard
-                ? "border-cyan-500/60 bg-cyan-500/20 text-cyan-200"
-                : "border-zinc-800 bg-[#161A23] text-zinc-300"
-            }`}
-          >
-            <Presentation className="h-4 w-4" aria-hidden="true" />
-            <span>{isWhiteboard ? "Slides" : "Whiteboard"}</span>
-          </button>
+            <button
+              type="button"
+              aria-pressed={isWhiteboard}
+              onClick={() =>
+                syncRef.current?.setViewMode(isWhiteboard ? "slides" : "whiteboard")
+              }
+              className={`touch-target flex items-center justify-center gap-1 rounded-xl border py-2 text-xs font-semibold transition ${
+                isWhiteboard
+                  ? "border-cyan-500/60 bg-cyan-500/20 text-cyan-200"
+                  : "border-zinc-800 bg-[#161A23] text-zinc-300"
+              }`}
+            >
+              <Presentation className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{isWhiteboard ? "Slides" : "Board"}</span>
+            </button>
+          </div>
+
+          {/* Mobile Zoom Controls */}
+          <div className="flex items-center gap-1" role="group" aria-label="Preview zoom">
+            <button
+              type="button"
+              onClick={() => adjustMobileZoom(-0.5)}
+              disabled={mobileZoom <= 1}
+              aria-label="Zoom out preview"
+              className="touch-target inline-flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-800 bg-[#161A23] text-zinc-200 disabled:opacity-40"
+            >
+              <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileZoom(1);
+                if (primaryTab === "pan") setPrimaryTab("laser");
+              }}
+              aria-label="Reset zoom"
+              className="touch-target inline-flex h-9 items-center justify-center rounded-xl border border-zinc-800 bg-[#161A23] px-2 font-mono text-[11px] text-zinc-300"
+            >
+              {Math.round(mobileZoom * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => adjustMobileZoom(0.5)}
+              disabled={mobileZoom >= 3}
+              aria-label="Zoom in preview"
+              className="touch-target inline-flex h-9 w-9 items-center justify-center rounded-xl border border-zinc-800 bg-[#161A23] text-zinc-200 disabled:opacity-40"
+            >
+              <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+            {mobileZoom > 1 && (
+              <button
+                type="button"
+                aria-pressed={primaryTab === "pan"}
+                onClick={() =>
+                  selectPrimaryTab(primaryTab === "pan" ? "draw" : "pan")
+                }
+                aria-label="Pan zoomed preview"
+                className={`touch-target inline-flex h-9 w-9 items-center justify-center rounded-xl border ${
+                  primaryTab === "pan"
+                    ? "border-cyan-500/60 bg-cyan-500/20 text-cyan-200"
+                    : "border-zinc-800 bg-[#161A23] text-zinc-300"
+                }`}
+              >
+                <Hand className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Aspect-Locked Live Slide Preview + Annotation / Laser Touchpad */}
-        <div className="flex items-center justify-center">
+        {/* Aspect-Preserving Scrollable Touchpad Container (fixes lengthwise squish on portrait PDFs) */}
+        <div
+          ref={padViewportRef}
+          className="flex min-h-[160px] flex-1 overflow-auto rounded-2xl border border-zinc-800/80 bg-[#080A0E] p-1"
+        >
           <div
             ref={padRef}
             role="application"
@@ -468,26 +624,26 @@ export default function MobileController({ roomId, onSwitchRole }) {
             }}
             onLostPointerCapture={handlePadPointerEnd}
             style={{
-              aspectRatio: String(isWhiteboard ? 16 / 9 : syncState.slideAspect || 16 / 9),
-              touchAction: "none",
+              width: `${zoomedPadW}px`,
+              height: `${zoomedPadH}px`,
+              touchAction: primaryTab === "pan" ? "auto" : "none",
               overscrollBehavior: "none",
               userSelect: "none",
               WebkitUserSelect: "none",
               WebkitTouchCallout: "none",
             }}
-            className={`relative max-h-[42dvh] w-full select-none overflow-hidden rounded-2xl border-2 shadow-inner transition-colors ${
+            className={`relative m-auto shrink-0 select-none overflow-hidden rounded-xl border-2 shadow-inner transition-colors ${
               isWhiteboard
                 ? "whiteboard-grid border-zinc-300"
                 : "obsidian-grid border-zinc-700"
             }`}
           >
-            {/* Locked Live Slide Preview Image */}
             {!isWhiteboard && syncState.activeSlidePreview && (
               <img
                 src={syncState.activeSlidePreview}
                 alt={`Preview of slide ${clampedSlide + 1}`}
                 draggable={false}
-                className="pointer-events-none absolute inset-0 h-full w-full select-none object-fill"
+                className="pointer-events-none absolute inset-0 h-full w-full select-none object-contain"
               />
             )}
 
@@ -515,7 +671,7 @@ export default function MobileController({ roomId, onSwitchRole }) {
           </div>
         </div>
 
-        {/* Drawing Toolbar (colors, highlighter, thickness, undo, clear) */}
+        {/* Drawing Toolbar */}
         {primaryTab === "draw" && (
           <div className="flex flex-col gap-2 rounded-2xl border border-zinc-800 bg-[#161A23] p-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -633,7 +789,7 @@ export default function MobileController({ roomId, onSwitchRole }) {
           </div>
         )}
 
-        {/* Expandable Speaker Notes Drawer (Phone only) */}
+        {/* Expandable Speaker Notes Drawer */}
         <section
           aria-label="Speaker notes"
           className="rounded-2xl border border-zinc-800 bg-[#161A23]/90"
@@ -642,7 +798,7 @@ export default function MobileController({ roomId, onSwitchRole }) {
             type="button"
             aria-expanded={notesExpanded}
             onClick={() => setNotesExpanded((v) => !v)}
-            className="touch-target flex w-full items-center justify-between px-4 py-2.5 text-left"
+            className="touch-target flex w-full items-center justify-between px-4 py-2 text-left"
           >
             <span className="text-xs font-semibold uppercase tracking-wider text-amber-400">
               Speaker Notes
@@ -655,31 +811,31 @@ export default function MobileController({ roomId, onSwitchRole }) {
           </button>
 
           {notesExpanded && (
-            <div className="max-h-36 overflow-y-auto border-t border-zinc-800 px-4 py-3 text-sm leading-relaxed text-zinc-200">
+            <div className="max-h-32 overflow-y-auto border-t border-zinc-800 px-4 py-2.5 text-sm leading-relaxed text-zinc-200">
               {activeNote.trim() ? activeNote : "No speaker notes for this slide."}
             </div>
           )}
         </section>
 
-        {/* Bottom Thumb-Friendly Navigation Controls */}
-        <div className="mt-auto grid grid-cols-2 gap-2.5 pt-1">
+        {/* Bottom Thumb-Friendly Navigation */}
+        <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
             onClick={() => goToSlide(clampedSlide - 1)}
             disabled={clampedSlide <= 0}
-            className="touch-target flex items-center justify-center gap-2 rounded-2xl border border-zinc-700 bg-[#161A23] py-4 text-sm font-semibold text-zinc-100 shadow transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+            className="touch-target flex items-center justify-center gap-2 rounded-2xl border border-zinc-700 bg-[#161A23] py-3.5 text-sm font-semibold text-zinc-100 shadow transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
           >
             <ChevronLeft className="h-5 w-5" aria-hidden="true" />
-            <span>Previous Slide</span>
+            <span>Previous</span>
           </button>
 
           <button
             type="button"
             onClick={() => goToSlide(clampedSlide + 1)}
             disabled={clampedSlide >= totalSlides - 1}
-            className="touch-target flex items-center justify-center gap-2 rounded-2xl bg-amber-500 py-4 text-sm font-semibold text-zinc-950 shadow transition hover:bg-amber-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
+            className="touch-target flex items-center justify-center gap-2 rounded-2xl bg-amber-500 py-3.5 text-sm font-semibold text-zinc-950 shadow transition hover:bg-amber-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <span>Next Slide</span>
+            <span>Next</span>
             <ChevronRight className="h-5 w-5" aria-hidden="true" />
           </button>
         </div>

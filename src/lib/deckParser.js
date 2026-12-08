@@ -250,12 +250,8 @@ export async function generateSlidePreview(slide) {
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(viewport.width));
     canvas.height = Math.max(1, Math.round(viewport.height));
-    const ctx = canvas.getContext("2d");
-    if (ctx) {
-      ctx.fillStyle = "#ffffff";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      await page.render({ canvasContext: ctx, viewport }).promise;
-    }
+    const renderTask = page.render({ canvas, viewport, background: "#ffffff" });
+    await renderTask.promise;
 
     const previewUrl = compressCanvasToJpeg(canvas);
     slide.aspectRatio = aspectRatio;
@@ -305,12 +301,8 @@ export async function renderPdfPageToCanvas(slide, targetWidth = 1920) {
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(viewport.width));
   canvas.height = Math.max(1, Math.round(viewport.height));
-  const ctx = canvas.getContext("2d");
-  if (ctx) {
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await page.render({ canvasContext: ctx, viewport }).promise;
-  }
+  const renderTask = page.render({ canvas, viewport, background: "#ffffff" });
+  await renderTask.promise;
   return canvas;
 }
 
